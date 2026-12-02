@@ -22,6 +22,7 @@ import re
 import secrets
 import smtplib
 from typing import Any, Literal, Optional
+from urllib.parse import quote as url_quote
 
 from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -4222,134 +4223,424 @@ def _build_invoice_pdf_bytes(
 EmailTypeLiteral = Literal["INVOICE", "RECEIPT", "APPROACHING", "DUE_TODAY", "OVERDUE"]
 
 
+def _format_rupiah_id(value: Decimal) -> str:
+    """Format Decimal IDR amount using Indonesian separators (e.g. Rp 750.000)."""
+    quantized = value.quantize(Decimal("0.01"))
+    whole = int(quantized)
+    cents = int(abs((quantized - Decimal(whole)) * 100))
+    whole_str = f"{abs(whole):,}".replace(",", ".")
+    sign = "-" if quantized < 0 else ""
+    if cents:
+        return f"{sign}Rp {whole_str},{cents:02d}"
+    return f"{sign}Rp {whole_str}"
+
+
+def _format_date_id(value: Any) -> str:
+    """Format date/datetime cleanly in short Indonesian format (e.g. 02 Des 2026)."""
+    if isinstance(value, datetime):
+        d = value.date()
+    elif isinstance(value, dt_date):
+        d = value
+    else:
+        return str(value or "-")
+    months_id = {
+        1: "Jan", 2: "Feb", 3: "Mar", 4: "Apr", 5: "Mei", 6: "Jun",
+        7: "Jul", 8: "Agt", 9: "Sep", 10: "Okt", 11: "Nov", 12: "Des",
+    }
+    return f"{d.day:02d} {months_id.get(d.month, d.strftime('%b'))} {d.year}"
+
+
+def _normalize_wa_phone(raw_phone: Optional[str]) -> str:
+    """Normalize local Indonesian phone number into wa.me digits (e.g. 62812...)."""
+    digits = re.sub(r"\D+", "", raw_phone or "")
+    if not digits:
+        return ""
+    if digits.startswith("0"):
+        digits = f"62{digits[1:]}"
+    elif digits.startswith("8"):
+        digits = f"62{digits}"
+    return digits if len(digits) >= 9 else ""
+
+
 def _compose_zoho_email(
     invoice: dict[str, Any],
     settings_raw: dict[str, Any],
     email_type: EmailTypeLiteral,
+    items: Optional[list[dict[str, Any]]] = None,
 ) -> tuple[str, str, str]:
-    """Build polite administrative subject, clean plain-text body, and HTML body."""
+    """Build structured 600px Indonesian administrative HTML + synchronized plain-text email."""
     inv_id = int(invoice["id"])
-    amount_val = Decimal(invoice["amount"])
-    amount_str = f"{amount_val:,.2f}"
+    total_amount = Decimal(invoice.get("amount") or 0)
     school_name = (settings_raw.get("school_name") or DEFAULT_SCHOOL_SETTINGS["school_name"]).strip()
     foundation_name = (
         settings_raw.get("foundation_name") or DEFAULT_SCHOOL_SETTINGS["foundation_name"]
     ).strip()
-    client_name = (invoice.get("client_name") or "Bapak/Ibu Orang Tua Siswa").strip()
+    raw_address = (settings_raw.get("school_address") or "").strip()
+    if not raw_address or raw_address.lower() == "salatiga, central java, indonesia":
+        subtitle_address = "Salatiga, Jawa Tengah"
+    else:
+        subtitle_address = raw_address
 
+    client_name = (invoice.get("client_name") or "Orang Tua / Wali Siswa").strip()
     is_receipt = email_type == "RECEIPT"
     doc_no = f"RCP-{inv_id:06d}" if is_receipt else f"INV-{inv_id:06d}"
 
     created_val = invoice.get("created_at")
-    if isinstance(created_val, (datetime, dt_date)):
-        issue_date_str = created_val.strftime("%d %b %Y")
+    issue_date_str = (
+        _format_date_id(created_val)
+        if isinstance(created_val, (datetime, dt_date))
+        else _format_date_id(dt_date.today())
+    )
+    due_date_str = _format_date_id(invoice.get("due_date"))
+
+    raw_paid = Decimal(invoice.get("paid_amount") or 0)
+    if is_receipt or str(invoice.get("status") or "").upper() == "PAID":
+        paid_amount = max(total_amount, raw_paid)
+        remaining_amount = Decimal("0.00")
     else:
-        issue_date_str = dt_date.today().strftime("%d %b %Y")
+        paid_amount = max(Decimal("0.00"), min(raw_paid, total_amount))
+        remaining_amount = max(Decimal("0.00"), total_amount - paid_amount)
 
-    due_val = invoice.get("due_date")
-    due_date_str = due_val.strftime("%d %b %Y") if hasattr(due_val, "strftime") else str(due_val or "-")
+    hero_label = (
+        "Total Dibayar"
+        if is_receipt
+        else ("Sisa Tagihan" if paid_amount > 0 else "Total Tagihan")
+    )
+    hero_amount_val = paid_amount if is_receipt else remaining_amount
+    hero_amount_str = _format_rupiah_id(hero_amount_val)
+    total_amount_str = _format_rupiah_id(total_amount)
+    paid_amount_str = _format_rupiah_id(paid_amount)
+    remaining_amount_str = _format_rupiah_id(remaining_amount)
 
-    status_messages = {
-        "INVOICE": (
-            f"Bersama email ini kami sampaikan informasi tagihan administrasi sekolah dari {school_name}. "
-            "Rincian lengkap tersedia pada dokumen PDF terlampir."
-        ),
-        "APPROACHING": (
-            "Kami informasikan dengan hormat bahwa tanggal jatuh tempo tagihan administrasi sekolah "
-            "Anda akan segera tiba."
-        ),
-        "DUE_TODAY": (
-            "Kami informasikan dengan hormat bahwa tagihan administrasi sekolah Anda jatuh tempo pada hari ini."
-        ),
-        "OVERDUE": (
-            "Kami informasikan secara ramah bahwa tagihan administrasi sekolah berikut telah melewati "
-            "tanggal jatuh tempo."
-        ),
-        "RECEIPT": (
-            "Terima kasih, pembayaran administrasi sekolah Anda telah kami terima. "
-            "Terlampir kami sampaikan bukti pembayaran resmi dalam format PDF."
-        ),
-    }
-    status_line = status_messages[email_type]
-
+    # Status badge & subject
     if is_receipt:
         subject = f"Bukti Pembayaran Resmi - {school_name} (#{doc_no})"
-        plain_summary = (
-            f"Nomor Kuitansi : {doc_no}\n"
-            f"Tanggal Terbit : {issue_date_str}\n"
-            f"Nominal        : Rp {amount_str}"
-        )
-        plain_note = ""
-        summary_rows_html = f"""
-            <tr><td style="padding:6px 10px;color:#64748b;font-weight:600;">Nomor Kuitansi</td><td style="padding:6px 10px;color:#0f172a;font-weight:700;">{html_escape(doc_no)}</td></tr>
-            <tr><td style="padding:6px 10px;color:#64748b;font-weight:600;">Tanggal Terbit</td><td style="padding:6px 10px;color:#0f172a;">{html_escape(issue_date_str)}</td></tr>
-            <tr><td style="padding:6px 10px;color:#64748b;font-weight:600;">Nominal</td><td style="padding:6px 10px;color:#047857;font-weight:700;">Rp {html_escape(amount_str)}</td></tr>
-        """
-        note_html = ""
+        badge_text = "LUNAS"
+        badge_bg, badge_fg, badge_border = "#dcfce7", "#166534", "#86efac"
+        hero_bg, hero_border, hero_accent = "#ecfdf5", "#a7f3d0", "#047857"
+    elif email_type in ("OVERDUE", "DUE_TODAY"):
+        subject = f"Pengingat Tagihan Administrasi - {school_name} (#{doc_no})"
+        badge_text = "JATUH TEMPO"
+        badge_bg, badge_fg, badge_border = "#fee2e2", "#991b1b", "#fca5a5"
+        hero_bg, hero_border, hero_accent = "#fff1f2", "#fecdd3", "#be123c"
+    elif email_type == "APPROACHING":
+        subject = f"Pengingat Tagihan Administrasi - {school_name} (#{doc_no})"
+        badge_text = "BELUM LUNAS"
+        badge_bg, badge_fg, badge_border = "#fef3c7", "#92400e", "#fcd34d"
+        hero_bg, hero_border, hero_accent = "#fffbeb", "#fde68a", "#b45309"
     else:
-        if email_type == "INVOICE":
-            subject = f"Informasi Tagihan Administrasi - {school_name} (#{doc_no})"
-        else:
-            subject = f"Pengingat Tagihan Administrasi - {school_name} (#{doc_no})"
-        plain_summary = (
-            f"Nomor Tagihan  : {doc_no}\n"
-            f"Tanggal Terbit : {issue_date_str}\n"
-            f"Jatuh Tempo    : {due_date_str}\n"
-            f"Nominal        : Rp {amount_str}"
-        )
-        plain_note = (
-            "\n\nApabila Bapak/Ibu telah melakukan pembayaran sebelum pesan ini diterima, "
-            "mohon abaikan pengingat ini."
-        )
-        summary_rows_html = f"""
-            <tr><td style="padding:6px 10px;color:#64748b;font-weight:600;">Nomor Tagihan</td><td style="padding:6px 10px;color:#0f172a;font-weight:700;">{html_escape(doc_no)}</td></tr>
-            <tr><td style="padding:6px 10px;color:#64748b;font-weight:600;">Tanggal Terbit</td><td style="padding:6px 10px;color:#0f172a;">{html_escape(issue_date_str)}</td></tr>
-            <tr><td style="padding:6px 10px;color:#64748b;font-weight:600;">Jatuh Tempo</td><td style="padding:6px 10px;color:#b45309;font-weight:600;">{html_escape(due_date_str)}</td></tr>
-            <tr><td style="padding:6px 10px;color:#64748b;font-weight:600;">Nominal</td><td style="padding:6px 10px;color:#0f172a;font-weight:700;">Rp {html_escape(amount_str)}</td></tr>
-        """
-        note_html = (
-            '<p style="margin-top:16px;font-size:13px;color:#475569;">'
-            "Apabila Bapak/Ibu telah melakukan pembayaran sebelum pesan ini diterima, mohon abaikan pengingat ini."
-            "</p>"
+        subject = f"Informasi Tagihan Administrasi - {school_name} (#{doc_no})"
+        badge_text = "BELUM LUNAS"
+        badge_bg, badge_fg, badge_border = "#fef3c7", "#92400e", "#fcd34d"
+        hero_bg, hero_border, hero_accent = "#eef2ff", "#c7d2fe", "#4338ca"
+
+    intro_messages = {
+        "INVOICE": (
+            f"Berikut kami sampaikan rincian tagihan administrasi pendidikan di {school_name}. "
+            "Dokumen resmi dalam format PDF juga telah kami lampirkan pada email ini."
+        ),
+        "APPROACHING": (
+            f"Melalui email ini kami mengingatkan kembali mengenai tagihan administrasi {school_name} "
+            "yang akan segera memasuki tanggal jatuh tempo."
+        ),
+        "DUE_TODAY": (
+            f"Melalui email ini kami mengingatkan kembali mengenai tagihan administrasi {school_name} "
+            "yang telah memasuki tanggal jatuh tempo hari ini."
+        ),
+        "OVERDUE": (
+            f"Melalui email ini kami mengingatkan kembali mengenai tagihan administrasi {school_name} "
+            "yang telah melewati tanggal jatuh tempo."
+        ),
+        "RECEIPT": (
+            "Terima kasih, pembayaran Anda telah kami terima dan tercatat lunas. "
+            "Berikut ringkasan bukti pembayarannya, beserta dokumen kuitansi resmi dalam format PDF terlampir."
+        ),
+    }
+    intro_text = intro_messages[email_type]
+
+    # Build normalized line items from invoice_items (fallback to single summary line)
+    normalized_items: list[dict[str, Any]] = []
+    for raw_item in items or []:
+        desc = str(raw_item.get("description") or "Biaya Administrasi Pendidikan").strip()
+        qty_raw = raw_item.get("qty") if raw_item.get("qty") is not None else raw_item.get("quantity")
+        try:
+            qty = max(1, int(qty_raw)) if qty_raw is not None else 1
+        except (TypeError, ValueError):
+            qty = 1
+        unit_price = Decimal(raw_item.get("price") or raw_item.get("unit_price") or 0)
+        subtotal = Decimal(raw_item.get("subtotal")) if raw_item.get("subtotal") is not None else (unit_price * qty)
+        normalized_items.append(
+            {
+                "description": desc,
+                "qty": qty,
+                "unit_price": unit_price,
+                "subtotal": subtotal,
+            }
         )
 
+    if not normalized_items:
+        normalized_items.append(
+            {
+                "description": "Tagihan Administrasi Pendidikan",
+                "qty": 1,
+                "unit_price": total_amount,
+                "subtotal": total_amount,
+            }
+        )
+
+    item_rows_html_parts: list[str] = []
+    item_lines_plain: list[str] = []
+    for idx, it in enumerate(normalized_items, start=1):
+        unit_str = _format_rupiah_id(it["unit_price"])
+        sub_str = _format_rupiah_id(it["subtotal"])
+        row_bg = "#ffffff" if idx % 2 == 1 else "#f8fafc"
+        item_rows_html_parts.append(
+            f"""
+            <tr style="background:{row_bg};">
+              <td style="padding:10px 8px;border-bottom:1px solid #e2e8f0;color:#64748b;text-align:center;font-size:13px;">{idx}</td>
+              <td style="padding:10px 8px;border-bottom:1px solid #e2e8f0;color:#0f172a;font-weight:500;font-size:13px;">{html_escape(it['description'])}</td>
+              <td style="padding:10px 8px;border-bottom:1px solid #e2e8f0;color:#475569;text-align:center;font-size:13px;">{it['qty']}</td>
+              <td style="padding:10px 8px;border-bottom:1px solid #e2e8f0;color:#475569;text-align:right;white-space:nowrap;font-size:13px;">{html_escape(unit_str)}</td>
+              <td style="padding:10px 8px;border-bottom:1px solid #e2e8f0;color:#0f172a;font-weight:600;text-align:right;white-space:nowrap;font-size:13px;">{html_escape(sub_str)}</td>
+            </tr>"""
+        )
+        item_lines_plain.append(
+            f"  {idx}. {it['description']} ({it['qty']} x {unit_str}) = {sub_str}"
+        )
+
+    items_rows_html = "".join(item_rows_html_parts)
+    items_plain_block = "\n".join(item_lines_plain)
+
+    # Totals summary rows (HTML & plain)
+    summary_totals_html = f"""
+      <tr>
+        <td colspan="4" style="padding:8px;text-align:right;color:#475569;font-size:13px;">Total Tagihan</td>
+        <td style="padding:8px;text-align:right;color:#0f172a;font-weight:600;white-space:nowrap;font-size:13px;">{html_escape(total_amount_str)}</td>
+      </tr>"""
+    summary_totals_plain = [f"Total Tagihan  : {total_amount_str}"]
+
+    if paid_amount > 0 or is_receipt:
+        summary_totals_html += f"""
+      <tr>
+        <td colspan="4" style="padding:6px 8px;text-align:right;color:#047857;font-size:13px;">Telah Dibayar</td>
+        <td style="padding:6px 8px;text-align:right;color:#047857;font-weight:600;white-space:nowrap;font-size:13px;">{html_escape(paid_amount_str)}</td>
+      </tr>"""
+        summary_totals_plain.append(f"Telah Dibayar  : {paid_amount_str}")
+
+    if not is_receipt:
+        summary_totals_html += f"""
+      <tr style="background:#f8fafc;">
+        <td colspan="4" style="padding:10px 8px;border-top:1px solid #cbd5e1;text-align:right;color:#0f172a;font-weight:700;font-size:14px;">Sisa Tagihan</td>
+        <td style="padding:10px 8px;border-top:1px solid #cbd5e1;text-align:right;color:{hero_accent};font-weight:700;white-space:nowrap;font-size:14px;">{html_escape(remaining_amount_str)}</td>
+      </tr>"""
+        summary_totals_plain.append(f"Sisa Tagihan   : {remaining_amount_str}")
+    else:
+        summary_totals_html += """
+      <tr style="background:#ecfdf5;">
+        <td colspan="4" style="padding:10px 8px;border-top:1px solid #a7f3d0;text-align:right;color:#166534;font-weight:700;font-size:14px;">Status Pembayaran</td>
+        <td style="padding:10px 8px;border-top:1px solid #a7f3d0;text-align:right;color:#166534;font-weight:700;font-size:14px;">Lunas</td>
+      </tr>"""
+        summary_totals_plain.append("Status         : Lunas")
+
+    # Payment instructions & confirmation box (only for unpaid / reminder)
+    payment_info_raw = (
+        settings_raw.get("payment_instructions")
+        or settings_raw.get("bank_details")
+        or settings_raw.get("bank_info")
+        or DEFAULT_SCHOOL_SETTINGS["bank_details"]
+    ).strip()
+    extra_notes_raw = (
+        settings_raw.get("invoice_notes")
+        or settings_raw.get("footer_note")
+        or settings_raw.get("invoice_footer")
+        or ""
+    ).strip()
+
+    school_phone_raw = (settings_raw.get("school_phone") or "").strip()
+    wa_digits = _normalize_wa_phone(school_phone_raw)
+    reply_email = (
+        settings_raw.get("school_email") or settings_raw.get("smtp_email") or ""
+    ).strip()
+
+    if not is_receipt:
+        payment_lines_html = html_escape(payment_info_raw).replace("\n", "<br />")
+        if wa_digits:
+            wa_message = url_quote(
+                f"Halo Admin {school_name}, saya ingin konfirmasi pembayaran untuk tagihan {doc_no} atas nama {client_name}."
+            )
+            wa_href = f"https://wa.me/{wa_digits}?text={wa_message}"
+            confirm_html = (
+                f'<div style="margin-top:14px;">'
+                f'<a href="{wa_href}" style="display:inline-block;background:#059669;color:#ffffff;text-decoration:none;font-size:13px;font-weight:600;padding:10px 16px;border-radius:8px;">'
+                f"Konfirmasi Pembayaran via WhatsApp</a>"
+                f"</div>"
+            )
+            confirm_plain = (
+                f"Konfirmasi pembayaran via WhatsApp ({school_phone_raw}): {wa_href}"
+            )
+        else:
+            reply_label = html_escape(reply_email) if reply_email else "email ini"
+            confirm_html = (
+                '<p style="margin:10px 0 0 0;font-size:13px;color:#334155;">'
+                f"Setelah melakukan transfer, silakan balas langsung ke email pengirim (<strong>{reply_label}</strong>) dengan melampirkan bukti pembayaran."
+                "</p>"
+            )
+            confirm_plain = (
+                f"Silakan konfirmasi pembayaran dengan membalas email ini ({reply_email or 'Reply-To'})."
+            )
+
+        payment_box_html = f"""
+        <div style="margin-top:20px;padding:16px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;">
+          <div style="font-size:13px;font-weight:700;color:#0f172a;margin-bottom:8px;">Informasi Pembayaran &amp; Konfirmasi</div>
+          <div style="font-size:13px;color:#334155;line-height:1.55;">{payment_lines_html}</div>
+          <p style="margin:10px 0 0 0;font-size:13px;color:#475569;">
+            Mohon cantumkan nomor tagihan <strong>{html_escape(doc_no)}</strong> pada berita transfer untuk memudahkan verifikasi.
+          </p>
+          {confirm_html}
+        </div>
+        <p style="margin:16px 0 0 0;font-size:13px;color:#475569;">
+          Apabila Bapak/Ibu telah melakukan pembayaran sebelum pesan ini diterima, mohon abaikan email pengingat ini.
+        </p>"""
+
+        payment_box_plain = (
+            f"\nInformasi Pembayaran:\n"
+            f"{payment_info_raw}\n"
+            f"Mohon cantumkan nomor tagihan {doc_no} pada berita transfer.\n"
+            f"{confirm_plain}\n\n"
+            f"Apabila Bapak/Ibu telah melakukan pembayaran sebelum pesan ini diterima, mohon abaikan pengingat ini.\n"
+        )
+    else:
+        footer_text_html = (
+            f'<p style="margin:14px 0 0 0;font-size:13px;color:#475569;font-style:italic;">{html_escape(extra_notes_raw)}</p>'
+            if extra_notes_raw
+            else ""
+        )
+        payment_box_html = f"""
+        <div style="margin-top:20px;padding:14px 16px;background:#ecfdf5;border:1px solid #a7f3d0;border-radius:10px;font-size:13px;color:#065f46;">
+          Pembayaran Anda telah tercatat lunas di sistem administrasi {html_escape(school_name)}. Dokumen kuitansi resmi terlampir pada email ini sebagai arsip.
+        </div>
+        {footer_text_html}"""
+        payment_box_plain = (
+            f"\nCatatan:\nPembayaran Anda telah tercatat lunas di sistem administrasi {school_name}."
+            + (f"\n{extra_notes_raw}" if extra_notes_raw else "")
+            + "\n"
+        )
+
+    doc_label_title = "Nomor Kuitansi" if is_receipt else "Nomor Invoice"
+    due_row_html = (
+        f'<div style="font-size:12px;color:#475569;margin-top:4px;">Tanggal Terbit: <strong style="color:#0f172a;">{html_escape(issue_date_str)}</strong></div>'
+        if is_receipt
+        else (
+            f'<div style="font-size:12px;color:#475569;margin-top:4px;">Tanggal Terbit: <strong style="color:#0f172a;">{html_escape(issue_date_str)}</strong></div>'
+            f'<div style="font-size:12px;color:#475569;margin-top:4px;">Jatuh Tempo: <strong style="color:{hero_accent};">{html_escape(due_date_str)}</strong></div>'
+        )
+    )
+
+    plain_header_meta = (
+        f"Nomor Kuitansi : {doc_no}\n"
+        f"Tanggal Terbit : {issue_date_str}"
+        if is_receipt
+        else (
+            f"Nomor Invoice  : {doc_no}\n"
+            f"Tanggal Terbit : {issue_date_str}\n"
+            f"Jatuh Tempo    : {due_date_str}"
+        )
+    )
+
     plain_body = (
-        f"Yth. {client_name},\n\n"
-        f"{status_line}\n\n"
-        f"{plain_summary}"
-        f"{plain_note}\n\n"
-        f"Hormat kami,\n"
-        f"Bagian Keuangan\n"
-        f"{school_name} ({foundation_name})\n"
+        f"{foundation_name.upper()}\n"
+        f"{school_name} - {subtitle_address}\n"
+        f"Status: {badge_text}\n\n"
+        f"Yth. Bapak/Ibu {client_name},\n\n"
+        f"{intro_text}\n\n"
+        f"{plain_header_meta}\n"
+        f"{hero_label} : {hero_amount_str}\n\n"
+        f"Rincian Item Tagihan:\n"
+        f"{items_plain_block}\n\n"
+        + "\n".join(summary_totals_plain)
+        + "\n"
+        + payment_box_plain
+        + f"\nHormat kami,\n"
+        f"Bagian Administrasi & Keuangan\n"
+        f"{school_name} - {foundation_name}\n"
         f"Portal Administrasi: https://tec-accounting.my.id\n"
     )
 
-    accent_color = "#059669" if is_receipt else ("#b45309" if email_type == "OVERDUE" else "#4f46e5")
     html_body = f"""<!DOCTYPE html>
 <html lang="id">
-  <body style="margin:0;padding:24px;background-color:#f8fafc;font-family:Arial,Helvetica,sans-serif;color:#0f172a;">
-    <div style="max-width:580px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;">
-      <div style="background:{accent_color};padding:18px 24px;color:#ffffff;">
-        <div style="font-size:17px;font-weight:700;">{html_escape(school_name)}</div>
-        <div style="font-size:12px;opacity:0.9;margin-top:2px;">{html_escape(foundation_name)} • {html_escape(doc_no)}</div>
-      </div>
-      <div style="padding:24px;font-size:14px;line-height:1.6;">
-        <p style="margin-top:0;">Yth. {html_escape(client_name)},</p>
-        <p>{html_escape(status_line)}</p>
-        <table style="width:100%;border-collapse:collapse;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;margin-top:14px;font-size:13px;">
-          {summary_rows_html}
-        </table>
-        {note_html}
-        <p style="margin-top:22px;margin-bottom:0;color:#334155;">
-          Hormat kami,<br />
-          <strong>Bagian Keuangan</strong><br />
-          {html_escape(school_name)} ({html_escape(foundation_name)})
-        </p>
-        <p style="margin-top:14px;margin-bottom:0;font-size:12px;color:#64748b;">
-          Portal Administrasi: <a href="https://tec-accounting.my.id" style="color:#4f46e5;text-decoration:none;">https://tec-accounting.my.id</a>
-        </p>
-      </div>
-    </div>
+  <body style="margin:0;padding:24px 12px;background-color:#f4f6f9;font-family:Arial,Helvetica,sans-serif;color:#0f172a;">
+    <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;">
+      <tr>
+        <td style="padding:22px 24px;border-bottom:1px solid #e2e8f0;background:#ffffff;">
+          <table role="presentation" cellpadding="0" cellspacing="0" width="100%">
+            <tr>
+              <td style="vertical-align:top;">
+                <div style="font-size:11px;font-weight:700;letter-spacing:0.6px;color:#4f46e5;">{html_escape(foundation_name.upper())}</div>
+                <div style="font-size:20px;font-weight:700;color:#0f172a;margin-top:3px;">{html_escape(school_name)}</div>
+                <div style="font-size:12px;color:#64748b;margin-top:2px;">{html_escape(subtitle_address)}</div>
+              </td>
+              <td style="vertical-align:top;text-align:right;white-space:nowrap;">
+                <span style="display:inline-block;padding:5px 12px;border-radius:999px;background:{badge_bg};color:{badge_fg};border:1px solid {badge_border};font-size:11px;font-weight:700;letter-spacing:0.4px;">
+                  {html_escape(badge_text)}
+                </span>
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+      <tr>
+        <td style="padding:24px;font-size:14px;line-height:1.6;color:#1e293b;">
+          <p style="margin:0 0 12px 0;">Yth. Bapak/Ibu <strong>{html_escape(client_name)}</strong>,</p>
+          <p style="margin:0 0 18px 0;">{html_escape(intro_text)}</p>
+
+          <!-- Kotak Sorotan Nominal (Hero Amount Card) -->
+          <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="background:{hero_bg};border:1px solid {hero_border};border-radius:10px;margin-bottom:20px;">
+            <tr>
+              <td style="padding:16px 18px;vertical-align:middle;">
+                <div style="font-size:12px;font-weight:600;color:#475569;">{html_escape(hero_label)}</div>
+                <div style="font-size:26px;font-weight:700;color:{hero_accent};line-height:1.2;margin-top:4px;">{html_escape(hero_amount_str)}</div>
+              </td>
+              <td style="padding:16px 18px;vertical-align:middle;text-align:right;">
+                <div style="font-size:11px;color:#64748b;">{html_escape(doc_label_title)}</div>
+                <div style="font-size:14px;font-weight:700;color:#0f172a;margin-top:2px;">{html_escape(doc_no)}</div>
+                {due_row_html}
+              </td>
+            </tr>
+          </table>
+
+          <!-- Tabel Rincian Item Tagihan -->
+          <div style="font-size:13px;font-weight:700;color:#0f172a;margin-bottom:8px;">Rincian Item Tagihan</div>
+          <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="border-collapse:collapse;border:1px solid #e2e8f0;border-radius:8px;overflow:hidden;">
+            <thead>
+              <tr style="background:#f8fafc;color:#475569;font-size:12px;">
+                <th style="padding:10px 8px;border-bottom:1px solid #e2e8f0;text-align:center;width:36px;">No</th>
+                <th style="padding:10px 8px;border-bottom:1px solid #e2e8f0;text-align:left;">Keterangan / Item</th>
+                <th style="padding:10px 8px;border-bottom:1px solid #e2e8f0;text-align:center;width:44px;">Qty</th>
+                <th style="padding:10px 8px;border-bottom:1px solid #e2e8f0;text-align:right;">Harga Satuan</th>
+                <th style="padding:10px 8px;border-bottom:1px solid #e2e8f0;text-align:right;">Subtotal</th>
+              </tr>
+            </thead>
+            <tbody>
+              {items_rows_html}
+            </tbody>
+            <tfoot>
+              {summary_totals_html}
+            </tfoot>
+          </table>
+
+          {payment_box_html}
+
+          <p style="margin:22px 0 0 0;font-size:13px;color:#334155;">
+            Hormat kami,<br />
+            <strong>Bagian Administrasi &amp; Keuangan</strong><br />
+            {html_escape(school_name)} — {html_escape(foundation_name)}
+          </p>
+          <p style="margin:12px 0 0 0;font-size:12px;color:#64748b;">
+            Portal Administrasi: <a href="https://tec-accounting.my.id" style="color:#4f46e5;text-decoration:none;">https://tec-accounting.my.id</a>
+          </p>
+        </td>
+      </tr>
+    </table>
   </body>
 </html>"""
 
@@ -4381,7 +4672,9 @@ def send_invoice_email_sync(
     pdf_bytes, doc_no = _build_invoice_pdf_bytes(
         invoice_row, items, _to_public_settings(settings_raw)
     )
-    subject, plain_body, html_body = _compose_zoho_email(invoice_row, settings_raw, email_type)
+    subject, plain_body, html_body = _compose_zoho_email(
+        invoice_row, settings_raw, email_type, items=items
+    )
 
     msg = _build_rfc_mime_email(
         smtp_email=smtp_email,
