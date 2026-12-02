@@ -6,7 +6,10 @@ from collections.abc import AsyncGenerator, Generator
 from contextlib import asynccontextmanager
 from datetime import date as dt_date, datetime, timedelta, timezone
 from decimal import Decimal
-from email.message import EmailMessage
+from email.mime.application import MIMEApplication
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
+from email.utils import formataddr, formatdate, make_msgid
 import hashlib
 import hmac
 from html import escape as html_escape
@@ -1674,6 +1677,40 @@ def health_check(conn: psycopg2.extensions.connection = Depends(get_db)) -> dict
     }
 
 
+def _build_rfc_mime_email(
+    *,
+    smtp_email: str,
+    recipient_email: str,
+    subject: str,
+    plain_body: str,
+    html_body: str,
+    sender_label: str = "Keuangan Dancing Bee School",
+    attachment_bytes: Optional[bytes] = None,
+    attachment_filename: Optional[str] = None,
+) -> MIMEMultipart:
+    """Build an RFC-compliant multipart email with text/plain + text/html and optional PDF."""
+    alternative_part = MIMEMultipart("alternative")
+    alternative_part.attach(MIMEText(plain_body, "plain", "utf-8"))
+    alternative_part.attach(MIMEText(html_body, "html", "utf-8"))
+
+    if attachment_bytes is not None and attachment_filename:
+        msg = MIMEMultipart("mixed")
+        msg.attach(alternative_part)
+        pdf_part = MIMEApplication(attachment_bytes, _subtype="pdf")
+        pdf_part.add_header("Content-Disposition", "attachment", filename=attachment_filename)
+        msg.attach(pdf_part)
+    else:
+        msg = alternative_part
+
+    msg["From"] = formataddr((sender_label, smtp_email))
+    msg["To"] = recipient_email
+    msg["Reply-To"] = smtp_email
+    msg["Subject"] = subject
+    msg["Date"] = formatdate(localtime=True)
+    msg["Message-ID"] = make_msgid(domain="gmail.com")
+    return msg
+
+
 def _send_system_html_email(
     cur: Any,
     recipient_email: str,
@@ -1681,20 +1718,20 @@ def _send_system_html_email(
     plain_body: str,
     html_body: str,
 ) -> None:
-    """Send a transactional system email (OTP / security alert) via Gmail SMTP settings."""
+    """Send a transactional system email (OTP / security notification) via Gmail SMTP settings."""
     settings_raw = _get_school_settings_raw(cur)
     smtp_email = (settings_raw.get("smtp_email") or "").strip()
     smtp_password = (settings_raw.get("smtp_app_password") or "").strip()
     if not smtp_email or not smtp_password:
         raise RuntimeError("Gmail SMTP settings are not configured.")
 
-    school_name = (settings_raw.get("school_name") or DEFAULT_SCHOOL_SETTINGS["school_name"]).strip()
-    msg = EmailMessage()
-    msg["Subject"] = subject
-    msg["From"] = f"{school_name} <{smtp_email}>"
-    msg["To"] = recipient_email
-    msg.set_content(plain_body)
-    msg.add_alternative(html_body, subtype="html")
+    msg = _build_rfc_mime_email(
+        smtp_email=smtp_email,
+        recipient_email=recipient_email,
+        subject=subject,
+        plain_body=plain_body,
+        html_body=html_body,
+    )
 
     with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=25) as server:
         server.login(smtp_email, smtp_password)
@@ -1894,29 +1931,35 @@ def request_forgot_password_otp(
                         display = (
                             user_row.get("full_name") or user_row.get("display_name") or user_row["username"]
                         ).strip()
-                        subject = "Kode OTP Reset Password — Accounting DancingBeeSchool"
+                        subject = "Kode Verifikasi Reset Kata Sandi - Dancing Bee School"
                         plain_body = (
                             f"Halo {display},\n\n"
-                            f"Kode OTP reset password Anda adalah: {otp_code}\n\n"
+                            f"Berikut adalah kode verifikasi (OTP) untuk mengatur ulang kata sandi akun {user_row['username']}:\n\n"
+                            f"Kode Verifikasi: {otp_code}\n\n"
                             f"Kode ini berlaku selama 10 menit dan hanya dapat digunakan satu kali.\n"
-                            f"Jika Anda tidak meminta reset password, abaikan email ini atau hubungi IT Support.\n\n"
-                            f"Yayasan Tunas Eduka Chatura — Dancing Bee School"
+                            f"Jika Anda tidak mengajukan permintaan ini, silakan abaikan email ini atau hubungi tim IT Support.\n\n"
+                            f"Portal Layanan: https://tec-accounting.my.id\n"
+                            f"Keuangan Dancing Bee School\n"
+                            f"Yayasan Tunas Eduka Chatura"
                         )
                         html_body = f"""<!DOCTYPE html>
-<html>
+<html lang="id">
   <body style="margin:0;padding:24px;background:#f8fafc;font-family:Arial,Helvetica,sans-serif;color:#0f172a;">
     <div style="max-width:520px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;">
       <div style="background:#4f46e5;padding:18px 24px;color:#ffffff;">
         <div style="font-size:16px;font-weight:700;">Dancing Bee School — Yayasan Tunas Eduka Chatura</div>
-        <div style="font-size:12px;opacity:0.9;margin-top:2px;">Verifikasi Reset Password</div>
+        <div style="font-size:12px;opacity:0.9;margin-top:2px;">Verifikasi Reset Kata Sandi</div>
       </div>
       <div style="padding:24px;font-size:14px;line-height:1.6;">
         <p style="margin-top:0;">Halo <strong>{html_escape(display)}</strong>,</p>
-        <p>Gunakan kode OTP 6 digit berikut untuk melanjutkan reset password akun <strong>{html_escape(user_row['username'])}</strong>:</p>
-        <div style="margin:20px 0;padding:16px;text-align:center;background:#eef2ff;border:1px dashed #6366f1;border-radius:10px;font-size:28px;font-weight:800;letter-spacing:8px;color:#312e81;">
+        <p>Gunakan kode verifikasi 6 digit berikut untuk melanjutkan pengaturan ulang kata sandi akun <strong>{html_escape(user_row['username'])}</strong>:</p>
+        <div style="margin:20px 0;padding:16px;text-align:center;background:#eef2ff;border:1px solid #c7d2fe;border-radius:10px;font-size:28px;font-weight:700;letter-spacing:6px;color:#312e81;">
           {html_escape(otp_code)}
         </div>
-        <p style="font-size:13px;color:#475569;">Kode OTP ini berlaku selama <strong>10 menit</strong>. Jangan bagikan kode ini kepada siapa pun.</p>
+        <p style="font-size:13px;color:#475569;">Kode verifikasi ini berlaku selama <strong>10 menit</strong>. Mohon menjaga kerahasiaan kode ini.</p>
+        <p style="margin-top:18px;margin-bottom:0;font-size:12px;color:#64748b;">
+          Portal Administrasi: <a href="https://tec-accounting.my.id" style="color:#4f46e5;text-decoration:none;">https://tec-accounting.my.id</a>
+        </p>
       </div>
     </div>
   </body>
@@ -2141,34 +2184,38 @@ def confirm_forgot_password_reset(
 
     if owner_alert_emails:
         event_time = datetime.now().strftime("%d %b %Y %H:%M:%S WIB")
-        subject = f"[Security Alert] Password Reset for Account '{target_username}'"
+        subject = f"Pemberitahuan Keamanan Akun ({target_username}) - Dancing Bee School"
         plain_body = (
-            f"Yth. Owner Yayasan Tunas Eduka Chatura,\n\n"
-            f"Password akun berikut baru saja di-reset melalui verifikasi OTP:\n"
+            f"Yth. Pimpinan Yayasan Tunas Eduka Chatura,\n\n"
+            f"Kami menginformasikan bahwa kata sandi akun berikut baru saja diperbarui melalui verifikasi kode OTP:\n"
             f"- Username : {target_username}\n"
             f"- Nama     : {target_display}\n"
-            f"- Role     : {target_role}\n"
+            f"- Peran    : {target_role}\n"
             f"- Waktu    : {event_time}\n\n"
-            f"Seluruh sesi login lama pada akun tersebut telah otomatis dihentikan.\n"
-            f"Jika aktivitas ini tidak dikenali, segera hubungi IT Support (Farrel Arya Putra - 089515398259)."
+            f"Seluruh sesi login sebelumnya pada akun tersebut telah dinonaktifkan secara otomatis.\n"
+            f"Jika pembaruan ini tidak dikenali, silakan hubungi IT Support (Farrel Arya Putra - 089515398259).\n\n"
+            f"Portal Layanan: https://tec-accounting.my.id"
         )
         html_body = f"""<!DOCTYPE html>
-<html>
+<html lang="id">
   <body style="margin:0;padding:24px;background:#f8fafc;font-family:Arial,Helvetica,sans-serif;color:#0f172a;">
     <div style="max-width:540px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;">
       <div style="background:#b45309;padding:18px 24px;color:#ffffff;">
-        <div style="font-size:16px;font-weight:700;">Notifikasi Keamanan Akun</div>
+        <div style="font-size:16px;font-weight:700;">Pemberitahuan Keamanan Akun</div>
         <div style="font-size:12px;opacity:0.9;margin-top:2px;">Dancing Bee School — Yayasan Tunas Eduka Chatura</div>
       </div>
       <div style="padding:24px;font-size:14px;line-height:1.6;">
-        <p style="margin-top:0;">Password akun staff berikut baru saja di-reset melalui OTP:</p>
+        <p style="margin-top:0;">Kata sandi akun staf berikut baru saja diperbarui melalui verifikasi OTP:</p>
         <table style="width:100%;border-collapse:collapse;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;font-size:13px;">
           <tr><td style="padding:8px 12px;color:#64748b;font-weight:600;">Username</td><td style="padding:8px 12px;font-weight:700;">{html_escape(target_username)}</td></tr>
           <tr><td style="padding:8px 12px;color:#64748b;font-weight:600;">Nama</td><td style="padding:8px 12px;">{html_escape(target_display)}</td></tr>
-          <tr><td style="padding:8px 12px;color:#64748b;font-weight:600;">Role</td><td style="padding:8px 12px;">{html_escape(target_role)}</td></tr>
+          <tr><td style="padding:8px 12px;color:#64748b;font-weight:600;">Peran</td><td style="padding:8px 12px;">{html_escape(target_role)}</td></tr>
           <tr><td style="padding:8px 12px;color:#64748b;font-weight:600;">Waktu</td><td style="padding:8px 12px;">{html_escape(event_time)}</td></tr>
         </table>
-        <p style="margin-top:16px;font-size:13px;color:#475569;">Seluruh sesi login lama pada akun tersebut telah otomatis dihentikan.</p>
+        <p style="margin-top:16px;font-size:13px;color:#475569;">Seluruh sesi login sebelumnya pada akun tersebut telah dinonaktifkan secara otomatis.</p>
+        <p style="margin-top:12px;margin-bottom:0;font-size:12px;color:#64748b;">
+          Portal Administrasi: <a href="https://tec-accounting.my.id" style="color:#4f46e5;text-decoration:none;">https://tec-accounting.my.id</a>
+        </p>
       </div>
     </div>
   </body>
@@ -4180,12 +4227,15 @@ def _compose_zoho_email(
     settings_raw: dict[str, Any],
     email_type: EmailTypeLiteral,
 ) -> tuple[str, str, str]:
-    """Build Zoho Books-style subject, plain-text body, and clean HTML body."""
+    """Build polite administrative subject, clean plain-text body, and HTML body."""
     inv_id = int(invoice["id"])
     amount_val = Decimal(invoice["amount"])
     amount_str = f"{amount_val:,.2f}"
-    school_name = settings_raw.get("school_name") or "Dancing Bee School"
-    client_name = invoice.get("client_name") or "Parent"
+    school_name = (settings_raw.get("school_name") or DEFAULT_SCHOOL_SETTINGS["school_name"]).strip()
+    foundation_name = (
+        settings_raw.get("foundation_name") or DEFAULT_SCHOOL_SETTINGS["foundation_name"]
+    ).strip()
+    client_name = (invoice.get("client_name") or "Bapak/Ibu Orang Tua Siswa").strip()
 
     is_receipt = email_type == "RECEIPT"
     doc_no = f"RCP-{inv_id:06d}" if is_receipt else f"INV-{inv_id:06d}"
@@ -4200,83 +4250,103 @@ def _compose_zoho_email(
     due_date_str = due_val.strftime("%d %b %Y") if hasattr(due_val, "strftime") else str(due_val or "-")
 
     status_messages = {
-        "INVOICE": f"Please find attached your invoice from {school_name}.",
-        "APPROACHING": "The due date for your invoice is fast approaching.",
-        "DUE_TODAY": "Your invoice payment is due today.",
-        "OVERDUE": "This is a friendly reminder that your invoice payment is now overdue.",
-        "RECEIPT": "Thank you! We have received your payment. Please find your official receipt attached.",
+        "INVOICE": (
+            f"Bersama email ini kami sampaikan informasi tagihan administrasi sekolah dari {school_name}. "
+            "Rincian lengkap tersedia pada dokumen PDF terlampir."
+        ),
+        "APPROACHING": (
+            "Kami informasikan dengan hormat bahwa tanggal jatuh tempo tagihan administrasi sekolah "
+            "Anda akan segera tiba."
+        ),
+        "DUE_TODAY": (
+            "Kami informasikan dengan hormat bahwa tagihan administrasi sekolah Anda jatuh tempo pada hari ini."
+        ),
+        "OVERDUE": (
+            "Kami informasikan secara ramah bahwa tagihan administrasi sekolah berikut telah melewati "
+            "tanggal jatuh tempo."
+        ),
+        "RECEIPT": (
+            "Terima kasih, pembayaran administrasi sekolah Anda telah kami terima. "
+            "Terlampir kami sampaikan bukti pembayaran resmi dalam format PDF."
+        ),
     }
     status_line = status_messages[email_type]
 
     if is_receipt:
-        subject = f"Official Receipt {doc_no} - Payment Received ({school_name})"
+        subject = f"Bukti Pembayaran Resmi - {school_name} (#{doc_no})"
         plain_summary = (
-            f"RECEIPT# : {doc_no}\n"
-            f"DATED    : {issue_date_str}\n"
-            f"AMOUNT   : IDR {amount_str}"
+            f"Nomor Kuitansi : {doc_no}\n"
+            f"Tanggal Terbit : {issue_date_str}\n"
+            f"Nominal        : Rp {amount_str}"
         )
         plain_note = ""
         summary_rows_html = f"""
-            <tr><td style="padding:6px 10px;color:#64748b;font-weight:600;">RECEIPT#</td><td style="padding:6px 10px;color:#0f172a;font-weight:700;">{html_escape(doc_no)}</td></tr>
-            <tr><td style="padding:6px 10px;color:#64748b;font-weight:600;">DATED</td><td style="padding:6px 10px;color:#0f172a;">{html_escape(issue_date_str)}</td></tr>
-            <tr><td style="padding:6px 10px;color:#64748b;font-weight:600;">AMOUNT</td><td style="padding:6px 10px;color:#047857;font-weight:700;">IDR {html_escape(amount_str)}</td></tr>
+            <tr><td style="padding:6px 10px;color:#64748b;font-weight:600;">Nomor Kuitansi</td><td style="padding:6px 10px;color:#0f172a;font-weight:700;">{html_escape(doc_no)}</td></tr>
+            <tr><td style="padding:6px 10px;color:#64748b;font-weight:600;">Tanggal Terbit</td><td style="padding:6px 10px;color:#0f172a;">{html_escape(issue_date_str)}</td></tr>
+            <tr><td style="padding:6px 10px;color:#64748b;font-weight:600;">Nominal</td><td style="padding:6px 10px;color:#047857;font-weight:700;">Rp {html_escape(amount_str)}</td></tr>
         """
         note_html = ""
     else:
-        prefix = "[OVERDUE] " if email_type == "OVERDUE" else ""
-        subject = f"{prefix}Payment of IDR {amount_str} is due for {doc_no}"
+        if email_type == "INVOICE":
+            subject = f"Informasi Tagihan Administrasi - {school_name} (#{doc_no})"
+        else:
+            subject = f"Pengingat Tagihan Administrasi - {school_name} (#{doc_no})"
         plain_summary = (
-            f"INVOICE# : {doc_no}\n"
-            f"DATED    : {issue_date_str}\n"
-            f"DUE DATE : {due_date_str}\n"
-            f"AMOUNT   : IDR {amount_str}"
+            f"Nomor Tagihan  : {doc_no}\n"
+            f"Tanggal Terbit : {issue_date_str}\n"
+            f"Jatuh Tempo    : {due_date_str}\n"
+            f"Nominal        : Rp {amount_str}"
         )
         plain_note = (
-            "\n\nIf you have already paid, please accept our apologies and kindly ignore "
-            "this payment reminder."
+            "\n\nApabila Bapak/Ibu telah melakukan pembayaran sebelum pesan ini diterima, "
+            "mohon abaikan pengingat ini."
         )
         summary_rows_html = f"""
-            <tr><td style="padding:6px 10px;color:#64748b;font-weight:600;">INVOICE#</td><td style="padding:6px 10px;color:#0f172a;font-weight:700;">{html_escape(doc_no)}</td></tr>
-            <tr><td style="padding:6px 10px;color:#64748b;font-weight:600;">DATED</td><td style="padding:6px 10px;color:#0f172a;">{html_escape(issue_date_str)}</td></tr>
-            <tr><td style="padding:6px 10px;color:#64748b;font-weight:600;">DUE DATE</td><td style="padding:6px 10px;color:#b45309;font-weight:600;">{html_escape(due_date_str)}</td></tr>
-            <tr><td style="padding:6px 10px;color:#64748b;font-weight:600;">AMOUNT</td><td style="padding:6px 10px;color:#0f172a;font-weight:700;">IDR {html_escape(amount_str)}</td></tr>
+            <tr><td style="padding:6px 10px;color:#64748b;font-weight:600;">Nomor Tagihan</td><td style="padding:6px 10px;color:#0f172a;font-weight:700;">{html_escape(doc_no)}</td></tr>
+            <tr><td style="padding:6px 10px;color:#64748b;font-weight:600;">Tanggal Terbit</td><td style="padding:6px 10px;color:#0f172a;">{html_escape(issue_date_str)}</td></tr>
+            <tr><td style="padding:6px 10px;color:#64748b;font-weight:600;">Jatuh Tempo</td><td style="padding:6px 10px;color:#b45309;font-weight:600;">{html_escape(due_date_str)}</td></tr>
+            <tr><td style="padding:6px 10px;color:#64748b;font-weight:600;">Nominal</td><td style="padding:6px 10px;color:#0f172a;font-weight:700;">Rp {html_escape(amount_str)}</td></tr>
         """
         note_html = (
             '<p style="margin-top:16px;font-size:13px;color:#475569;">'
-            "If you have already paid, please accept our apologies and kindly ignore this payment reminder."
+            "Apabila Bapak/Ibu telah melakukan pembayaran sebelum pesan ini diterima, mohon abaikan pengingat ini."
             "</p>"
         )
 
     plain_body = (
-        f"Dear {client_name},\n\n"
+        f"Yth. {client_name},\n\n"
         f"{status_line}\n\n"
         f"{plain_summary}"
         f"{plain_note}\n\n"
-        f"Regards,\n"
-        f"Office\n"
-        f"{school_name}\n"
+        f"Hormat kami,\n"
+        f"Bagian Keuangan\n"
+        f"{school_name} ({foundation_name})\n"
+        f"Portal Administrasi: https://tec-accounting.my.id\n"
     )
 
-    accent_color = "#059669" if is_receipt else ("#dc2626" if email_type == "OVERDUE" else "#4f46e5")
+    accent_color = "#059669" if is_receipt else ("#b45309" if email_type == "OVERDUE" else "#4f46e5")
     html_body = f"""<!DOCTYPE html>
-<html>
+<html lang="id">
   <body style="margin:0;padding:24px;background-color:#f8fafc;font-family:Arial,Helvetica,sans-serif;color:#0f172a;">
     <div style="max-width:580px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;">
       <div style="background:{accent_color};padding:18px 24px;color:#ffffff;">
         <div style="font-size:17px;font-weight:700;">{html_escape(school_name)}</div>
-        <div style="font-size:12px;opacity:0.9;margin-top:2px;">{html_escape(doc_no)}</div>
+        <div style="font-size:12px;opacity:0.9;margin-top:2px;">{html_escape(foundation_name)} • {html_escape(doc_no)}</div>
       </div>
       <div style="padding:24px;font-size:14px;line-height:1.6;">
-        <p style="margin-top:0;">Dear {html_escape(client_name)},</p>
+        <p style="margin-top:0;">Yth. {html_escape(client_name)},</p>
         <p>{html_escape(status_line)}</p>
         <table style="width:100%;border-collapse:collapse;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;margin-top:14px;font-size:13px;">
           {summary_rows_html}
         </table>
         {note_html}
         <p style="margin-top:22px;margin-bottom:0;color:#334155;">
-          Regards,<br />
-          <strong>Office</strong><br />
-          {html_escape(school_name)}
+          Hormat kami,<br />
+          <strong>Bagian Keuangan</strong><br />
+          {html_escape(school_name)} ({html_escape(foundation_name)})
+        </p>
+        <p style="margin-top:14px;margin-bottom:0;font-size:12px;color:#64748b;">
+          Portal Administrasi: <a href="https://tec-accounting.my.id" style="color:#4f46e5;text-decoration:none;">https://tec-accounting.my.id</a>
         </p>
       </div>
     </div>
@@ -4313,18 +4383,14 @@ def send_invoice_email_sync(
     )
     subject, plain_body, html_body = _compose_zoho_email(invoice_row, settings_raw, email_type)
 
-    school_name = (settings_raw.get("school_name") or "Dancing Bee School").strip()
-    msg = EmailMessage()
-    msg["Subject"] = subject
-    msg["From"] = f"{school_name} <{smtp_email}>"
-    msg["To"] = recipient_email
-    msg.set_content(plain_body)
-    msg.add_alternative(html_body, subtype="html")
-    msg.add_attachment(
-        pdf_bytes,
-        maintype="application",
-        subtype="pdf",
-        filename=f"{doc_no}.pdf",
+    msg = _build_rfc_mime_email(
+        smtp_email=smtp_email,
+        recipient_email=recipient_email,
+        subject=subject,
+        plain_body=plain_body,
+        html_body=html_body,
+        attachment_bytes=pdf_bytes,
+        attachment_filename=f"{doc_no}.pdf",
     )
 
     try:
