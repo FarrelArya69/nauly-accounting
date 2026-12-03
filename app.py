@@ -288,18 +288,22 @@ def _find_source_logo() -> Optional[Path]:
 
 
 def prepare_school_logo() -> Optional[Path]:
-    """Convert near-black background pixels to transparent and auto-crop logo."""
+    """Convert near-black background pixels to transparent, auto-crop, and optimize logo."""
     source_path = _find_source_logo()
     if source_path is None:
         return None
 
     target_path = BASE_DIR / CONVERTED_LOGO_FILENAME
+    if target_path.exists() and target_path.stat().st_mtime >= source_path.stat().st_mtime:
+        return target_path
+
     try:
         from PIL import Image
     except ImportError:
         return source_path
 
     try:
+        resampling = getattr(Image, "Resampling", Image)
         with Image.open(source_path) as img:
             rgba = img.convert("RGBA")
             pixels = rgba.getdata()
@@ -311,7 +315,8 @@ def prepare_school_logo() -> Optional[Path]:
             bbox = rgba.getbbox()
             if bbox:
                 rgba = rgba.crop(bbox)
-            rgba.save(target_path, format="PNG")
+            rgba.thumbnail((640, 640), resampling.LANCZOS)
+            rgba.save(target_path, format="PNG", optimize=True)
         return target_path
     except Exception:
         return source_path
@@ -324,6 +329,9 @@ def prepare_school_favicon() -> Optional[Path]:
         return None
 
     target_path = BASE_DIR / CONVERTED_FAVICON_FILENAME
+    if target_path.exists() and target_path.stat().st_mtime >= source_path.stat().st_mtime:
+        return target_path
+
     try:
         from PIL import Image
     except ImportError:
@@ -341,7 +349,7 @@ def prepare_school_favicon() -> Optional[Path]:
             offset_x = (128 - rgba.width) // 2
             offset_y = (128 - rgba.height) // 2
             canvas.paste(rgba, (offset_x, offset_y), rgba)
-            canvas.save(target_path, format="PNG")
+            canvas.save(target_path, format="PNG", optimize=True)
         return target_path
     except Exception:
         return source_path
@@ -864,6 +872,46 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; "
+    "script-src 'self' 'unsafe-inline' https://cdn.tailwindcss.com https://cdn.jsdelivr.net; "
+    "style-src 'self' 'unsafe-inline' https://cdn.tailwindcss.com https://fonts.googleapis.com; "
+    "font-src 'self' data: https://fonts.gstatic.com; "
+    "img-src 'self' data: blob: https:; "
+    "connect-src 'self' https://cdn.tailwindcss.com; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'; "
+    "frame-ancestors 'none';"
+)
+STATIC_ASSET_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp", ".ico", ".svg", ".css", ".js")
+
+
+@app.middleware("http")
+async def add_security_and_cache_headers(request: Request, call_next: Any) -> Response:
+    """Attach HTTP security headers and 30-day Cache-Control for static assets."""
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    response.headers["Content-Security-Policy"] = CONTENT_SECURITY_POLICY
+
+    req_path = request.url.path.lower()
+    content_type = (response.headers.get("content-type") or "").lower()
+    is_static_asset = (
+        req_path.endswith(STATIC_ASSET_EXTENSIONS)
+        or req_path == "/logo"
+        or content_type.startswith("image/")
+        or content_type.startswith("text/css")
+        or "javascript" in content_type
+    )
+    if is_static_asset and response.status_code == 200:
+        response.headers["Cache-Control"] = "public, max-age=2592000"
+
+    return response
 
 
 @app.exception_handler(psycopg2.OperationalError)
