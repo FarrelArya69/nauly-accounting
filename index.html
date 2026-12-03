@@ -2669,6 +2669,31 @@
             <span>Chat WhatsApp</span>
           </a>
         </div>
+
+        <!-- Section 4: Developer Maintenance — Backup Database (Exclusive to username 'farrel') -->
+        <div
+          id="dev-backup-card"
+          class="hidden space-y-3 rounded-2xl border border-indigo-200 bg-indigo-50/80 p-4"
+        >
+          <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <p class="text-xs font-bold uppercase tracking-wide text-indigo-800">
+                Developer Maintenance — Backup Database
+              </p>
+              <p class="mt-0.5 text-xs text-slate-600">
+                Unduh cadangan penuh database PostgreSQL dalam format file <code class="font-mono font-semibold text-indigo-900">.sql</code>.
+              </p>
+            </div>
+            <button
+              id="btn-download-db-backup"
+              type="button"
+              class="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              Download Backup Database (.sql)
+            </button>
+          </div>
+          <p id="dev-backup-status" class="hidden text-xs font-medium"></p>
+        </div>
       </div>
     </div>
   </div>
@@ -3606,6 +3631,20 @@
       document.getElementById("btn-remove-avatar").classList.toggle("hidden", !avatarUrl);
     }
 
+    function syncDevBackupUI(user) {
+      const targetUser = user || currentUser;
+      const isDevFarrel = Boolean(
+        targetUser && String(targetUser.username || "").trim().toLowerCase() === "farrel"
+      );
+      const card = document.getElementById("dev-backup-card");
+      if (card) card.classList.toggle("hidden", !isDevFarrel);
+      const statusEl = document.getElementById("dev-backup-status");
+      if (statusEl) {
+        statusEl.textContent = "";
+        statusEl.classList.add("hidden");
+      }
+    }
+
     function populateProfileModalFields(user) {
       if (!user) return;
       const fullName = user.full_name || user.display_name || user.username || "";
@@ -3616,6 +3655,60 @@
       document.getElementById("profile-full-name").value = fullName;
       document.getElementById("profile-email").value = user.email || "";
       renderProfileAvatarPreview(pendingProfileAvatarUrl, fullName);
+      syncDevBackupUI(user);
+    }
+
+    async function downloadDatabaseBackup() {
+      const btn = document.getElementById("btn-download-db-backup");
+      const statusEl = document.getElementById("dev-backup-status");
+      if (!btn) return;
+
+      btn.disabled = true;
+      btn.textContent = "Generating Backup (.sql)...";
+      if (statusEl) {
+        statusEl.className = "text-xs font-medium text-indigo-700";
+        statusEl.textContent = "Preparing PostgreSQL backup file...";
+      }
+
+      try {
+        const headers = {};
+        if (authToken) headers["Authorization"] = `Bearer ${authToken}`;
+        const response = await fetch(`${API_BASE_URL}/api/dev/backup-db`, { headers });
+
+        if (!response.ok) {
+          const errPayload = await response.json().catch(() => ({}));
+          throw new Error(errPayload.detail || errPayload.message || `HTTP ${response.status}`);
+        }
+
+        const disposition = response.headers.get("content-disposition") || "";
+        const match = disposition.match(/filename="?([^"]+)"?/i);
+        const filename = (match && match[1]) || "tec_accounting_backup.sql";
+
+        const blob = await response.blob();
+        const blobUrl = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = blobUrl;
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        URL.revokeObjectURL(blobUrl);
+
+        if (statusEl) {
+          statusEl.className = "text-xs font-semibold text-emerald-700";
+          statusEl.textContent = `Backup berhasil diunduh: ${filename}`;
+        }
+        showActionToast(`Database backup (${filename}) berhasil diunduh.`);
+      } catch (err) {
+        if (statusEl) {
+          statusEl.className = "text-xs font-semibold text-rose-700";
+          statusEl.textContent = `Gagal mengunduh backup: ${err.message}`;
+        }
+        showActionToast(`Gagal mengunduh backup database: ${err.message}`, true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Download Backup Database (.sql)";
+      }
     }
 
     async function openProfileModal() {
@@ -6411,6 +6504,7 @@
     });
     document.getElementById("form-profile").addEventListener("submit", handleProfileSubmit);
     document.getElementById("form-change-password").addEventListener("submit", handleChangePasswordSubmit);
+    document.getElementById("btn-download-db-backup").addEventListener("click", downloadDatabaseBackup);
 
     document.getElementById("menu-finance-btn").addEventListener("click", (event) => {
       event.stopPropagation();

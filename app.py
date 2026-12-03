@@ -20,7 +20,9 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import smtplib
+import subprocess
 from typing import Any, Literal, Optional
 from urllib.parse import quote as url_quote
 
@@ -831,6 +833,30 @@ def run_startup_migrations() -> None:
                         """,
                         (username, display_name, full_name, role, pw_hash),
                     )
+
+            cur.execute("SELECT 1 FROM users WHERE LOWER(username) = 'farrel' LIMIT 1;")
+            if cur.fetchone() is None:
+                dev_seed_pw = os.getenv("SEED_DEV_PASSWORD", "").strip()
+                if not dev_seed_pw:
+                    dev_seed_pw = f"DevTec!{secrets.token_urlsafe(9)}"
+                    logger.warning(
+                        "SEED_DEV_PASSWORD unset; generated temporary password for 'farrel' "
+                        "(please change it via My Profile upon first login)."
+                    )
+                cur.execute(
+                    """
+                    INSERT INTO users (username, display_name, full_name, role, password_hash, token_version)
+                    VALUES (%s, %s, %s, %s, %s, 1)
+                    ON CONFLICT (username) DO NOTHING;
+                    """,
+                    (
+                        "farrel",
+                        "Farrel Arya Putra (IT Support)",
+                        "Farrel Arya Putra (IT Support)",
+                        "OWNER",
+                        _hash_password(dev_seed_pw),
+                    ),
+                )
         conn.commit()
     except Exception:
         conn.rollback()
@@ -6039,5 +6065,220 @@ def export_excel_report(
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={
             "Content-Disposition": 'attachment; filename="Financial_Report_DancingBeeSchool.xlsx"'
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
+# Developer Maintenance: Exclusive SQL Database Backup (farrel only)
+# ---------------------------------------------------------------------------
+BACKUP_TABLES_FK_ORDER: tuple[str, ...] = (
+    "users",
+    "password_reset_otps",
+    "auth_audit_logs",
+    "school_settings",
+    "coa_accounts",
+    "wallets",
+    "categories",
+    "invoices",
+    "invoice_items",
+    "invoice_email_logs",
+    "transactions",
+)
+
+
+def _quote_pg_ident(ident: str) -> str:
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", ident):
+        raise ValueError(f"Unsafe SQL identifier: {ident!r}")
+    return f'"{ident}"'
+
+
+def _sql_literal(value: Any) -> str:
+    """Serialize Python/PostgreSQL field values safely into PostgreSQL SQL literals."""
+    if value is None:
+        return "NULL"
+    if isinstance(value, bool):
+        return "TRUE" if value else "FALSE"
+    if isinstance(value, (int, float, Decimal)):
+        return str(value)
+    if isinstance(value, (datetime, dt_date)):
+        return f"'{value.isoformat()}'"
+    if isinstance(value, (dict, list)):
+        encoded = json.dumps(value, ensure_ascii=False, default=str)
+        escaped = encoded.replace("'", "''")
+        return f"'{escaped}'"
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        hex_str = bytes(value).hex()
+        return f"decode('{hex_str}', 'hex')"
+
+    text = str(value)
+    if "\\" in text or "\n" in text or "\r" in text:
+        escaped = (
+            text.replace("\\", "\\\\")
+            .replace("'", "''")
+            .replace("\n", "\\n")
+            .replace("\r", "\\r")
+        )
+        return f"E'{escaped}'"
+    escaped = text.replace("'", "''")
+    return f"'{escaped}'"
+
+
+def _run_pg_dump_cli() -> Optional[str]:
+    """Try pg_dump --no-owner --no-acl via DATABASE_URL or DB_CONFIG; return None if unavailable."""
+    pg_dump_bin = shutil.which("pg_dump")
+    if not pg_dump_bin:
+        return None
+
+    env = os.environ.copy()
+    if DATABASE_URL:
+        cmd = [pg_dump_bin, "--no-owner", "--no-acl", DATABASE_URL]
+    else:
+        cmd = [
+            pg_dump_bin,
+            "--no-owner",
+            "--no-acl",
+            f"--host={DB_CONFIG['host']}",
+            f"--port={DB_CONFIG['port']}",
+            f"--username={DB_CONFIG['user']}",
+            f"--dbname={DB_CONFIG['dbname']}",
+        ]
+        if DB_CONFIG.get("password"):
+            env["PGPASSWORD"] = str(DB_CONFIG["password"])
+
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=60,
+            env=env,
+        )
+    except Exception as exc:
+        logger.warning("pg_dump execution failed, falling back to Python SQL dump: %s", exc)
+        return None
+
+    if proc.returncode == 0 and proc.stdout and proc.stdout.strip():
+        return proc.stdout
+    logger.warning(
+        "pg_dump exited with code %s, falling back to Python SQL dump.",
+        proc.returncode,
+    )
+    return None
+
+
+def _build_programmatic_sql_dump(cur: Any) -> str:
+    """Build a portable PostgreSQL data backup (.sql) ordered by foreign-key dependencies."""
+    cur.execute(
+        """
+        SELECT tablename
+        FROM pg_tables
+        WHERE schemaname = 'public'
+        ORDER BY tablename ASC;
+        """
+    )
+    existing_tables = {row["tablename"] for row in cur.fetchall() if row.get("tablename")}
+    ordered_tables = [t for t in BACKUP_TABLES_FK_ORDER if t in existing_tables]
+    for extra in sorted(existing_tables - set(ordered_tables)):
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", extra):
+            ordered_tables.append(extra)
+
+    timestamp_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    lines: list[str] = [
+        "-- =============================================================================",
+        "-- TEC Accounting (Dancing Bee School) - Programmatic PostgreSQL Backup",
+        f"-- Generated at: {timestamp_str}",
+        "-- =============================================================================",
+        "BEGIN;",
+        "",
+    ]
+
+    if ordered_tables:
+        quoted_list = ", ".join(_quote_pg_ident(t) for t in ordered_tables)
+        lines.append(f"TRUNCATE TABLE {quoted_list} RESTART IDENTITY CASCADE;")
+        lines.append("")
+
+    for table in ordered_tables:
+        q_table = _quote_pg_ident(table)
+        cur.execute(
+            """
+            SELECT column_name
+            FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = %s
+            ORDER BY ordinal_position ASC;
+            """,
+            (table,),
+        )
+        col_meta = [r["column_name"] for r in cur.fetchall() if r.get("column_name")]
+        order_clause = " ORDER BY id ASC" if "id" in col_meta else ""
+        cur.execute(f"SELECT * FROM {q_table}{order_clause};")
+        rows = cur.fetchall()
+
+        lines.append(f"-- Table: {table} ({len(rows)} row(s))")
+        if rows:
+            cols = list(rows[0].keys())
+            q_cols = ", ".join(_quote_pg_ident(c) for c in cols)
+            for row in rows:
+                vals = ", ".join(_sql_literal(row.get(c)) for c in cols)
+                lines.append(f"INSERT INTO {q_table} ({q_cols}) VALUES ({vals});")
+
+        if "id" in (col_meta or (list(rows[0].keys()) if rows else [])):
+            lines.append(
+                f"SELECT setval(pg_get_serial_sequence('{table}', 'id'), "
+                f"COALESCE((SELECT MAX(id) FROM {q_table}), 1), "
+                f"(SELECT COUNT(*) > 0 FROM {q_table}));"
+            )
+        lines.append("")
+
+    lines.append("COMMIT;")
+    lines.append("")
+    return "\n".join(lines)
+
+
+@app.get("/api/dev/backup-db", tags=["Developer Maintenance"])
+def download_database_backup(
+    request: Request = None,
+    current_user: dict[str, Any] = Depends(get_current_user),
+    conn: psycopg2.extensions.connection = Depends(get_db),
+) -> Response:
+    """Export PostgreSQL database as a downloadable .sql file (strictly restricted to 'farrel')."""
+    if str(current_user.get("username") or "").strip().lower() != "farrel":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied. Database backup is strictly restricted to developer account 'farrel'.",
+        )
+
+    client_ip = _get_client_ip(request)
+    filename = f"tec_accounting_backup_{datetime.now().strftime('%Y%m%d_%H%M')}.sql"
+
+    sql_content = _run_pg_dump_cli()
+    backup_method = "pg_dump"
+    if sql_content is None:
+        backup_method = "programmatic_sql"
+        with conn.cursor() as cur:
+            sql_content = _build_programmatic_sql_dump(cur)
+
+    sql_bytes = sql_content.encode("utf-8")
+
+    try:
+        with conn.cursor() as cur:
+            _record_auth_audit(
+                cur,
+                current_user.get("username"),
+                "DB_BACKUP_DOWNLOAD",
+                client_ip,
+                f"Downloaded {filename} via {backup_method} ({len(sql_bytes)} bytes).",
+            )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+
+    return Response(
+        content=sql_bytes,
+        media_type="application/sql",
+        headers={
+            "Content-Disposition": f'attachment; filename="{filename}"',
+            "Cache-Control": "no-store",
         },
     )
