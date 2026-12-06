@@ -80,6 +80,9 @@ DEFAULT_SCHOOL_SETTINGS: dict[str, Any] = {
     "school_email": "",
     "bank_details": "Bank Transfer - Foundation Account (Dancing Bee School)",
     "footer_note": "Thank you for your payment. Please keep this document for your records.",
+    "email_payment_note": "Please include the invoice number in your bank transfer description for faster verification.",
+    "email_reminder_note": "If you have already made this payment, please kindly disregard this reminder.",
+    "email_footer_note": "Thank you for your continued trust and cooperation.",
     "smtp_email": os.getenv("SMTP_EMAIL", "").strip(),
     "smtp_app_password": (os.getenv("SMTP_PASSWORD") or os.getenv("SMTP_APP_PASSWORD") or "").strip(),
     "auto_reminder_enabled": True,
@@ -663,6 +666,9 @@ def run_startup_migrations() -> None:
                     school_email          VARCHAR(120),
                     bank_details          TEXT,
                     footer_note           TEXT,
+                    email_payment_note    TEXT,
+                    email_reminder_note   TEXT,
+                    email_footer_note     TEXT,
                     smtp_email            VARCHAR(150) NULL,
                     smtp_app_password     VARCHAR(150) NULL,
                     auto_reminder_enabled BOOLEAN NOT NULL DEFAULT TRUE,
@@ -673,6 +679,9 @@ def run_startup_migrations() -> None:
             cur.execute(
                 """
                 ALTER TABLE school_settings
+                ADD COLUMN IF NOT EXISTS email_payment_note TEXT,
+                ADD COLUMN IF NOT EXISTS email_reminder_note TEXT,
+                ADD COLUMN IF NOT EXISTS email_footer_note TEXT,
                 ADD COLUMN IF NOT EXISTS smtp_email VARCHAR(150) NULL,
                 ADD COLUMN IF NOT EXISTS smtp_app_password VARCHAR(150) NULL,
                 ADD COLUMN IF NOT EXISTS auto_reminder_enabled BOOLEAN NOT NULL DEFAULT TRUE,
@@ -684,9 +693,10 @@ def run_startup_migrations() -> None:
                 INSERT INTO school_settings (
                     id, school_name, foundation_name, school_address,
                     school_phone, school_email, bank_details, footer_note,
+                    email_payment_note, email_reminder_note, email_footer_note,
                     smtp_email, smtp_app_password, auto_reminder_enabled, reminder_days_before
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT (id) DO NOTHING;
                 """,
                 (
@@ -698,6 +708,9 @@ def run_startup_migrations() -> None:
                     DEFAULT_SCHOOL_SETTINGS["school_email"],
                     "Bank Transfer — Foundation Account (Dancing Bee School)",
                     DEFAULT_SCHOOL_SETTINGS["footer_note"],
+                    DEFAULT_SCHOOL_SETTINGS["email_payment_note"],
+                    DEFAULT_SCHOOL_SETTINGS["email_reminder_note"],
+                    DEFAULT_SCHOOL_SETTINGS["email_footer_note"],
                     DEFAULT_SCHOOL_SETTINGS["smtp_email"],
                     DEFAULT_SCHOOL_SETTINGS["smtp_app_password"],
                     True,
@@ -1525,6 +1538,9 @@ class SchoolSettingsBase(BaseModel):
     school_email: Optional[str] = Field(default="", max_length=120)
     bank_details: Optional[str] = ""
     footer_note: Optional[str] = ""
+    email_payment_note: Optional[str] = ""
+    email_reminder_note: Optional[str] = ""
+    email_footer_note: Optional[str] = ""
     smtp_email: Optional[str] = Field(default="", max_length=150)
     auto_reminder_enabled: bool = True
     reminder_days_before: int = Field(default=3, ge=0, le=30)
@@ -1545,6 +1561,9 @@ class SchoolSettingsBase(BaseModel):
         "school_email",
         "bank_details",
         "footer_note",
+        "email_payment_note",
+        "email_reminder_note",
+        "email_footer_note",
         "smtp_email",
     )
     @classmethod
@@ -2006,34 +2025,42 @@ def request_forgot_password_otp(
                         display = (
                             user_row.get("full_name") or user_row.get("display_name") or user_row["username"]
                         ).strip()
-                        subject = "Kode Verifikasi Reset Kata Sandi - Dancing Bee School"
+                        subject = "Password Reset Verification Code - Dancing Bee School"
                         plain_body = (
-                            f"Halo {display},\n\n"
-                            f"Berikut adalah kode verifikasi (OTP) untuk mengatur ulang kata sandi akun {user_row['username']}:\n\n"
-                            f"Kode Verifikasi: {otp_code}\n\n"
-                            f"Kode ini berlaku selama 10 menit dan hanya dapat digunakan satu kali.\n"
-                            f"Jika Anda tidak mengajukan permintaan ini, silakan abaikan email ini atau hubungi tim IT Support.\n\n"
-                            f"Portal Layanan: https://tec-accounting.my.id\n"
-                            f"Keuangan Dancing Bee School\n"
-                            f"Yayasan Tunas Eduka Chatura"
+                            f"Dear {display},\n\n"
+                            f"Here is your 6-digit verification code (OTP) to reset the password for account {user_row['username']}:\n\n"
+                            f"Verification Code: {otp_code}\n\n"
+                            f"This code is valid for 10 minutes and can only be used once.\n"
+                            f"If you did not request a password reset, please disregard this email or contact IT Support.\n\n"
+                            f"Best regards,\n"
+                            f"Finance & Administration\n"
+                            f"Dancing Bee School - Yayasan Tunas Eduka Chatura\n"
+                            f"Administration Portal: https://tec-accounting.my.id"
                         )
                         html_body = f"""<!DOCTYPE html>
-<html lang="id">
-  <body style="margin:0;padding:24px;background:#f8fafc;font-family:Arial,Helvetica,sans-serif;color:#0f172a;">
-    <div style="max-width:520px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;">
+<html lang="en">
+  <body style="margin:0;padding:24px;background:#f4f6f9;font-family:Arial,Helvetica,sans-serif;color:#0f172a;">
+    <div style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;">
       <div style="background:#4f46e5;padding:18px 24px;color:#ffffff;">
-        <div style="font-size:16px;font-weight:700;">Dancing Bee School — Yayasan Tunas Eduka Chatura</div>
-        <div style="font-size:12px;opacity:0.9;margin-top:2px;">Verifikasi Reset Kata Sandi</div>
+        <div style="font-size:11px;font-weight:700;letter-spacing:0.6px;opacity:0.9;">YAYASAN TUNAS EDUKA CHATURA</div>
+        <div style="font-size:17px;font-weight:700;margin-top:2px;">Dancing Bee School</div>
+        <div style="font-size:12px;opacity:0.9;margin-top:2px;">Password Reset Verification</div>
       </div>
       <div style="padding:24px;font-size:14px;line-height:1.6;">
-        <p style="margin-top:0;">Halo <strong>{html_escape(display)}</strong>,</p>
-        <p>Gunakan kode verifikasi 6 digit berikut untuk melanjutkan pengaturan ulang kata sandi akun <strong>{html_escape(user_row['username'])}</strong>:</p>
+        <p style="margin-top:0;">Dear <strong>{html_escape(display)}</strong>,</p>
+        <p>Please use the 6-digit verification code below to continue resetting the password for your account (<strong>{html_escape(user_row['username'])}</strong>):</p>
         <div style="margin:20px 0;padding:16px;text-align:center;background:#eef2ff;border:1px solid #c7d2fe;border-radius:10px;font-size:28px;font-weight:700;letter-spacing:6px;color:#312e81;">
           {html_escape(otp_code)}
         </div>
-        <p style="font-size:13px;color:#475569;">Kode verifikasi ini berlaku selama <strong>10 menit</strong>. Mohon menjaga kerahasiaan kode ini.</p>
-        <p style="margin-top:18px;margin-bottom:0;font-size:12px;color:#64748b;">
-          Portal Administrasi: <a href="https://tec-accounting.my.id" style="color:#4f46e5;text-decoration:none;">https://tec-accounting.my.id</a>
+        <p style="font-size:13px;color:#475569;">This verification code is valid for <strong>10 minutes</strong> and may only be used once. Please keep this code confidential.</p>
+        <p style="font-size:13px;color:#475569;">If you did not request a password reset, please disregard this message.</p>
+        <p style="margin:20px 0 0 0;font-size:13px;color:#334155;">
+          Best regards,<br />
+          <strong>Finance &amp; Administration</strong><br />
+          Dancing Bee School - Yayasan Tunas Eduka Chatura
+        </p>
+        <p style="margin-top:14px;margin-bottom:0;font-size:12px;color:#64748b;">
+          Administration Portal: <a href="https://tec-accounting.my.id" style="color:#4f46e5;text-decoration:none;">https://tec-accounting.my.id</a>
         </p>
       </div>
     </div>
@@ -2259,37 +2286,45 @@ def confirm_forgot_password_reset(
 
     if owner_alert_emails:
         event_time = datetime.now().strftime("%d %b %Y %H:%M:%S WIB")
-        subject = f"Pemberitahuan Keamanan Akun ({target_username}) - Dancing Bee School"
+        subject = f"Account Security Notice ({target_username}) - Dancing Bee School"
         plain_body = (
-            f"Yth. Pimpinan Yayasan Tunas Eduka Chatura,\n\n"
-            f"Kami menginformasikan bahwa kata sandi akun berikut baru saja diperbarui melalui verifikasi kode OTP:\n"
+            f"Dear Foundation Owner,\n\n"
+            f"This is an automated security notice confirming that the password for the following account was updated via OTP verification:\n"
             f"- Username : {target_username}\n"
-            f"- Nama     : {target_display}\n"
-            f"- Peran    : {target_role}\n"
-            f"- Waktu    : {event_time}\n\n"
-            f"Seluruh sesi login sebelumnya pada akun tersebut telah dinonaktifkan secara otomatis.\n"
-            f"Jika pembaruan ini tidak dikenali, silakan hubungi IT Support (Farrel Arya Putra - 089515398259).\n\n"
-            f"Portal Layanan: https://tec-accounting.my.id"
+            f"- Name     : {target_display}\n"
+            f"- Role     : {target_role}\n"
+            f"- Time     : {event_time}\n\n"
+            f"All previous login sessions for this account have been automatically signed out.\n"
+            f"If you do not recognize this activity, please contact IT Support (Farrel Arya Putra - 089515398259).\n\n"
+            f"Best regards,\n"
+            f"Finance & Administration\n"
+            f"Dancing Bee School - Yayasan Tunas Eduka Chatura\n"
+            f"Administration Portal: https://tec-accounting.my.id"
         )
         html_body = f"""<!DOCTYPE html>
-<html lang="id">
-  <body style="margin:0;padding:24px;background:#f8fafc;font-family:Arial,Helvetica,sans-serif;color:#0f172a;">
-    <div style="max-width:540px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;">
+<html lang="en">
+  <body style="margin:0;padding:24px;background:#f4f6f9;font-family:Arial,Helvetica,sans-serif;color:#0f172a;">
+    <div style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;">
       <div style="background:#b45309;padding:18px 24px;color:#ffffff;">
-        <div style="font-size:16px;font-weight:700;">Pemberitahuan Keamanan Akun</div>
+        <div style="font-size:16px;font-weight:700;">Account Security Notice</div>
         <div style="font-size:12px;opacity:0.9;margin-top:2px;">Dancing Bee School — Yayasan Tunas Eduka Chatura</div>
       </div>
       <div style="padding:24px;font-size:14px;line-height:1.6;">
-        <p style="margin-top:0;">Kata sandi akun staf berikut baru saja diperbarui melalui verifikasi OTP:</p>
+        <p style="margin-top:0;">The password for the following account was recently updated through OTP verification:</p>
         <table style="width:100%;border-collapse:collapse;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;font-size:13px;">
           <tr><td style="padding:8px 12px;color:#64748b;font-weight:600;">Username</td><td style="padding:8px 12px;font-weight:700;">{html_escape(target_username)}</td></tr>
-          <tr><td style="padding:8px 12px;color:#64748b;font-weight:600;">Nama</td><td style="padding:8px 12px;">{html_escape(target_display)}</td></tr>
-          <tr><td style="padding:8px 12px;color:#64748b;font-weight:600;">Peran</td><td style="padding:8px 12px;">{html_escape(target_role)}</td></tr>
-          <tr><td style="padding:8px 12px;color:#64748b;font-weight:600;">Waktu</td><td style="padding:8px 12px;">{html_escape(event_time)}</td></tr>
+          <tr><td style="padding:8px 12px;color:#64748b;font-weight:600;">Name</td><td style="padding:8px 12px;">{html_escape(target_display)}</td></tr>
+          <tr><td style="padding:8px 12px;color:#64748b;font-weight:600;">Role</td><td style="padding:8px 12px;">{html_escape(target_role)}</td></tr>
+          <tr><td style="padding:8px 12px;color:#64748b;font-weight:600;">Time</td><td style="padding:8px 12px;">{html_escape(event_time)}</td></tr>
         </table>
-        <p style="margin-top:16px;font-size:13px;color:#475569;">Seluruh sesi login sebelumnya pada akun tersebut telah dinonaktifkan secara otomatis.</p>
+        <p style="margin-top:16px;font-size:13px;color:#475569;">All active login sessions on other devices for this account have been signed out automatically.</p>
+        <p style="margin:18px 0 0 0;font-size:13px;color:#334155;">
+          Best regards,<br />
+          <strong>Finance &amp; Administration</strong><br />
+          Dancing Bee School - Yayasan Tunas Eduka Chatura
+        </p>
         <p style="margin-top:12px;margin-bottom:0;font-size:12px;color:#64748b;">
-          Portal Administrasi: <a href="https://tec-accounting.my.id" style="color:#4f46e5;text-decoration:none;">https://tec-accounting.my.id</a>
+          Administration Portal: <a href="https://tec-accounting.my.id" style="color:#4f46e5;text-decoration:none;">https://tec-accounting.my.id</a>
         </p>
       </div>
     </div>
@@ -2524,6 +2559,7 @@ def _get_school_settings_raw(cur: Any) -> dict[str, Any]:
         """
         SELECT id, school_name, foundation_name, school_address,
                school_phone, school_email, bank_details, footer_note,
+               email_payment_note, email_reminder_note, email_footer_note,
                smtp_email, smtp_app_password, auto_reminder_enabled, reminder_days_before
         FROM school_settings
         WHERE id = 1;
@@ -2541,6 +2577,21 @@ def _get_school_settings_raw(cur: Any) -> dict[str, Any]:
         "school_email": row.get("school_email") or "",
         "bank_details": row.get("bank_details") or "",
         "footer_note": row.get("footer_note") or "",
+        "email_payment_note": (
+            row.get("email_payment_note")
+            if row.get("email_payment_note") is not None
+            else DEFAULT_SCHOOL_SETTINGS["email_payment_note"]
+        ),
+        "email_reminder_note": (
+            row.get("email_reminder_note")
+            if row.get("email_reminder_note") is not None
+            else DEFAULT_SCHOOL_SETTINGS["email_reminder_note"]
+        ),
+        "email_footer_note": (
+            row.get("email_footer_note")
+            if row.get("email_footer_note") is not None
+            else DEFAULT_SCHOOL_SETTINGS["email_footer_note"]
+        ),
         "smtp_email": (row.get("smtp_email") or DEFAULT_SCHOOL_SETTINGS["smtp_email"] or "").strip(),
         "smtp_app_password": (row.get("smtp_app_password") or DEFAULT_SCHOOL_SETTINGS["smtp_app_password"] or "").strip(),
         "auto_reminder_enabled": bool(
@@ -2563,6 +2614,9 @@ def _to_public_settings(raw: dict[str, Any]) -> SchoolSettingsOut:
         school_email=raw.get("school_email") or "",
         bank_details=raw.get("bank_details") or "",
         footer_note=raw.get("footer_note") or "",
+        email_payment_note=raw.get("email_payment_note") or "",
+        email_reminder_note=raw.get("email_reminder_note") or "",
+        email_footer_note=raw.get("email_footer_note") or "",
         smtp_email=raw.get("smtp_email") or "",
         has_smtp_password=bool(raw.get("smtp_app_password")),
         auto_reminder_enabled=bool(raw.get("auto_reminder_enabled", True)),
@@ -2611,9 +2665,10 @@ def update_school_settings(
                 INSERT INTO school_settings (
                     id, school_name, foundation_name, school_address,
                     school_phone, school_email, bank_details, footer_note,
+                    email_payment_note, email_reminder_note, email_footer_note,
                     smtp_email, smtp_app_password, auto_reminder_enabled, reminder_days_before
                 )
-                VALUES (1, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                VALUES (1, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT (id) DO UPDATE SET
                     school_name = EXCLUDED.school_name,
                     foundation_name = EXCLUDED.foundation_name,
@@ -2622,12 +2677,16 @@ def update_school_settings(
                     school_email = EXCLUDED.school_email,
                     bank_details = EXCLUDED.bank_details,
                     footer_note = EXCLUDED.footer_note,
+                    email_payment_note = EXCLUDED.email_payment_note,
+                    email_reminder_note = EXCLUDED.email_reminder_note,
+                    email_footer_note = EXCLUDED.email_footer_note,
                     smtp_email = EXCLUDED.smtp_email,
                     smtp_app_password = EXCLUDED.smtp_app_password,
                     auto_reminder_enabled = EXCLUDED.auto_reminder_enabled,
                     reminder_days_before = EXCLUDED.reminder_days_before
                 RETURNING id, school_name, foundation_name, school_address,
                           school_phone, school_email, bank_details, footer_note,
+                          email_payment_note, email_reminder_note, email_footer_note,
                           smtp_email, smtp_app_password, auto_reminder_enabled, reminder_days_before;
                 """,
                 (
@@ -2638,6 +2697,9 @@ def update_school_settings(
                     payload.school_email or "",
                     payload.bank_details or "",
                     payload.footer_note or "",
+                    payload.email_payment_note or "",
+                    payload.email_reminder_note or "",
+                    payload.email_footer_note or "",
                     payload.smtp_email or "",
                     effective_password,
                     payload.auto_reminder_enabled,
@@ -4309,19 +4371,13 @@ def _format_rupiah_id(value: Decimal) -> str:
     return f"{sign}Rp {whole_str}"
 
 
-def _format_date_id(value: Any) -> str:
-    """Format date/datetime cleanly in short Indonesian format (e.g. 02 Des 2026)."""
+def _format_date_en(value: Any) -> str:
+    """Format date/datetime cleanly in English (e.g. 02 Dec 2026)."""
     if isinstance(value, datetime):
-        d = value.date()
-    elif isinstance(value, dt_date):
-        d = value
-    else:
-        return str(value or "-")
-    months_id = {
-        1: "Jan", 2: "Feb", 3: "Mar", 4: "Apr", 5: "Mei", 6: "Jun",
-        7: "Jul", 8: "Agt", 9: "Sep", 10: "Okt", 11: "Nov", 12: "Des",
-    }
-    return f"{d.day:02d} {months_id.get(d.month, d.strftime('%b'))} {d.year}"
+        return value.date().strftime("%d %b %Y")
+    if isinstance(value, dt_date):
+        return value.strftime("%d %b %Y")
+    return str(value or "-")
 
 
 def _normalize_wa_phone(raw_phone: Optional[str]) -> str:
@@ -4342,30 +4398,29 @@ def _compose_zoho_email(
     email_type: EmailTypeLiteral,
     items: Optional[list[dict[str, Any]]] = None,
 ) -> tuple[str, str, str]:
-    """Build structured 600px Indonesian administrative HTML + synchronized plain-text email."""
+    """Build structured 600px full-English administrative HTML + synchronized plain-text email."""
     inv_id = int(invoice["id"])
     total_amount = Decimal(invoice.get("amount") or 0)
     school_name = (settings_raw.get("school_name") or DEFAULT_SCHOOL_SETTINGS["school_name"]).strip()
     foundation_name = (
         settings_raw.get("foundation_name") or DEFAULT_SCHOOL_SETTINGS["foundation_name"]
     ).strip()
-    raw_address = (settings_raw.get("school_address") or "").strip()
-    if not raw_address or raw_address.lower() == "salatiga, central java, indonesia":
-        subtitle_address = "Salatiga, Jawa Tengah"
-    else:
-        subtitle_address = raw_address
+    subtitle_address = (
+        settings_raw.get("school_address") or DEFAULT_SCHOOL_SETTINGS["school_address"]
+    ).strip()
 
-    client_name = (invoice.get("client_name") or "Orang Tua / Wali Siswa").strip()
+    client_name = (invoice.get("client_name") or "Parent / Guardian").strip()
     is_receipt = email_type == "RECEIPT"
+    is_reminder = email_type in ("APPROACHING", "DUE_TODAY", "OVERDUE")
     doc_no = f"RCP-{inv_id:06d}" if is_receipt else f"INV-{inv_id:06d}"
 
     created_val = invoice.get("created_at")
     issue_date_str = (
-        _format_date_id(created_val)
+        _format_date_en(created_val)
         if isinstance(created_val, (datetime, dt_date))
-        else _format_date_id(dt_date.today())
+        else _format_date_en(dt_date.today())
     )
-    due_date_str = _format_date_id(invoice.get("due_date"))
+    due_date_str = _format_date_en(invoice.get("due_date"))
 
     raw_paid = Decimal(invoice.get("paid_amount") or 0)
     if is_receipt or str(invoice.get("status") or "").upper() == "PAID":
@@ -4376,9 +4431,9 @@ def _compose_zoho_email(
         remaining_amount = max(Decimal("0.00"), total_amount - paid_amount)
 
     hero_label = (
-        "Total Dibayar"
+        "TOTAL PAID"
         if is_receipt
-        else ("Sisa Tagihan" if paid_amount > 0 else "Total Tagihan")
+        else ("BALANCE DUE" if paid_amount > 0 else "TOTAL AMOUNT")
     )
     hero_amount_val = paid_amount if is_receipt else remaining_amount
     hero_amount_str = _format_rupiah_id(hero_amount_val)
@@ -4386,56 +4441,77 @@ def _compose_zoho_email(
     paid_amount_str = _format_rupiah_id(paid_amount)
     remaining_amount_str = _format_rupiah_id(remaining_amount)
 
-    # Status badge & subject
+    # Clean English subject lines & visual status badges
     if is_receipt:
-        subject = f"Bukti Pembayaran Resmi - {school_name} (#{doc_no})"
-        badge_text = "LUNAS"
+        subject = f"Receipt - #{doc_no} ({school_name})"
+        badge_text = "PAID"
         badge_bg, badge_fg, badge_border = "#dcfce7", "#166534", "#86efac"
         hero_bg, hero_border, hero_accent = "#ecfdf5", "#a7f3d0", "#047857"
-    elif email_type in ("OVERDUE", "DUE_TODAY"):
-        subject = f"Pengingat Tagihan Administrasi - {school_name} (#{doc_no})"
-        badge_text = "JATUH TEMPO"
+    elif email_type == "OVERDUE":
+        subject = f"Reminder - #{doc_no} ({school_name})"
+        badge_text = "OVERDUE"
+        badge_bg, badge_fg, badge_border = "#fee2e2", "#991b1b", "#fca5a5"
+        hero_bg, hero_border, hero_accent = "#fff1f2", "#fecdd3", "#be123c"
+    elif email_type == "DUE_TODAY":
+        subject = f"Reminder - #{doc_no} ({school_name})"
+        badge_text = "DUE TODAY"
         badge_bg, badge_fg, badge_border = "#fee2e2", "#991b1b", "#fca5a5"
         hero_bg, hero_border, hero_accent = "#fff1f2", "#fecdd3", "#be123c"
     elif email_type == "APPROACHING":
-        subject = f"Pengingat Tagihan Administrasi - {school_name} (#{doc_no})"
-        badge_text = "BELUM LUNAS"
+        subject = f"Reminder - #{doc_no} ({school_name})"
+        badge_text = "UNPAID"
         badge_bg, badge_fg, badge_border = "#fef3c7", "#92400e", "#fcd34d"
         hero_bg, hero_border, hero_accent = "#fffbeb", "#fde68a", "#b45309"
     else:
-        subject = f"Informasi Tagihan Administrasi - {school_name} (#{doc_no})"
-        badge_text = "BELUM LUNAS"
+        subject = f"Invoice #{doc_no} - {school_name}"
+        badge_text = "UNPAID"
         badge_bg, badge_fg, badge_border = "#fef3c7", "#92400e", "#fcd34d"
         hero_bg, hero_border, hero_accent = "#eef2ff", "#c7d2fe", "#4338ca"
 
     intro_messages = {
         "INVOICE": (
-            f"Berikut kami sampaikan rincian tagihan administrasi pendidikan di {school_name}. "
-            "Dokumen resmi dalam format PDF juga telah kami lampirkan pada email ini."
+            f"Please find below the details of your school administration invoice from {school_name}. "
+            "The official PDF invoice is attached to this email for your records."
         ),
         "APPROACHING": (
-            f"Melalui email ini kami mengingatkan kembali mengenai tagihan administrasi {school_name} "
-            "yang akan segera memasuki tanggal jatuh tempo."
+            f"This is a friendly reminder regarding your administration invoice from {school_name}, "
+            "which is approaching its scheduled due date."
         ),
         "DUE_TODAY": (
-            f"Melalui email ini kami mengingatkan kembali mengenai tagihan administrasi {school_name} "
-            "yang telah memasuki tanggal jatuh tempo hari ini."
+            f"This is a friendly reminder regarding your administration invoice from {school_name}, "
+            "which is due today."
         ),
         "OVERDUE": (
-            f"Melalui email ini kami mengingatkan kembali mengenai tagihan administrasi {school_name} "
-            "yang telah melewati tanggal jatuh tempo."
+            f"This is a gentle reminder regarding your administration invoice from {school_name}, "
+            "which is past its scheduled due date."
         ),
         "RECEIPT": (
-            "Terima kasih, pembayaran Anda telah kami terima dan tercatat lunas. "
-            "Berikut ringkasan bukti pembayarannya, beserta dokumen kuitansi resmi dalam format PDF terlampir."
+            f"Thank you for your payment. Your transaction has been recorded as paid in full at {school_name}. "
+            "Below is your payment summary, and the official PDF receipt is attached to this email."
         ),
     }
     intro_text = intro_messages[email_type]
 
+    email_payment_note = (
+        settings_raw.get("email_payment_note")
+        or DEFAULT_SCHOOL_SETTINGS.get("email_payment_note")
+        or ""
+    ).strip()
+    email_reminder_note = (
+        settings_raw.get("email_reminder_note")
+        or DEFAULT_SCHOOL_SETTINGS.get("email_reminder_note")
+        or ""
+    ).strip()
+    email_footer_note = (
+        settings_raw.get("email_footer_note")
+        or DEFAULT_SCHOOL_SETTINGS.get("email_footer_note")
+        or ""
+    ).strip()
+
     # Build normalized line items from invoice_items (fallback to single summary line)
     normalized_items: list[dict[str, Any]] = []
     for raw_item in items or []:
-        desc = str(raw_item.get("description") or "Biaya Administrasi Pendidikan").strip()
+        desc = str(raw_item.get("description") or "School Administration Fee").strip()
         qty_raw = raw_item.get("qty") if raw_item.get("qty") is not None else raw_item.get("quantity")
         try:
             qty = max(1, int(qty_raw)) if qty_raw is not None else 1
@@ -4455,7 +4531,7 @@ def _compose_zoho_email(
     if not normalized_items:
         normalized_items.append(
             {
-                "description": "Tagihan Administrasi Pendidikan",
+                "description": "School Administration Fee",
                 "qty": 1,
                 "unit_price": total_amount,
                 "subtotal": total_amount,
@@ -4488,33 +4564,33 @@ def _compose_zoho_email(
     # Totals summary rows (HTML & plain)
     summary_totals_html = f"""
       <tr>
-        <td colspan="4" style="padding:8px;text-align:right;color:#475569;font-size:13px;">Total Tagihan</td>
+        <td colspan="4" style="padding:8px;text-align:right;color:#475569;font-size:13px;">Total Amount</td>
         <td style="padding:8px;text-align:right;color:#0f172a;font-weight:600;white-space:nowrap;font-size:13px;">{html_escape(total_amount_str)}</td>
       </tr>"""
-    summary_totals_plain = [f"Total Tagihan  : {total_amount_str}"]
+    summary_totals_plain = [f"Total Amount   : {total_amount_str}"]
 
     if paid_amount > 0 or is_receipt:
         summary_totals_html += f"""
       <tr>
-        <td colspan="4" style="padding:6px 8px;text-align:right;color:#047857;font-size:13px;">Telah Dibayar</td>
+        <td colspan="4" style="padding:6px 8px;text-align:right;color:#047857;font-size:13px;">Amount Paid</td>
         <td style="padding:6px 8px;text-align:right;color:#047857;font-weight:600;white-space:nowrap;font-size:13px;">{html_escape(paid_amount_str)}</td>
       </tr>"""
-        summary_totals_plain.append(f"Telah Dibayar  : {paid_amount_str}")
+        summary_totals_plain.append(f"Amount Paid    : {paid_amount_str}")
 
     if not is_receipt:
         summary_totals_html += f"""
       <tr style="background:#f8fafc;">
-        <td colspan="4" style="padding:10px 8px;border-top:1px solid #cbd5e1;text-align:right;color:#0f172a;font-weight:700;font-size:14px;">Sisa Tagihan</td>
+        <td colspan="4" style="padding:10px 8px;border-top:1px solid #cbd5e1;text-align:right;color:#0f172a;font-weight:700;font-size:14px;">Balance Due</td>
         <td style="padding:10px 8px;border-top:1px solid #cbd5e1;text-align:right;color:{hero_accent};font-weight:700;white-space:nowrap;font-size:14px;">{html_escape(remaining_amount_str)}</td>
       </tr>"""
-        summary_totals_plain.append(f"Sisa Tagihan   : {remaining_amount_str}")
+        summary_totals_plain.append(f"Balance Due    : {remaining_amount_str}")
     else:
         summary_totals_html += """
       <tr style="background:#ecfdf5;">
-        <td colspan="4" style="padding:10px 8px;border-top:1px solid #a7f3d0;text-align:right;color:#166534;font-weight:700;font-size:14px;">Status Pembayaran</td>
-        <td style="padding:10px 8px;border-top:1px solid #a7f3d0;text-align:right;color:#166534;font-weight:700;font-size:14px;">Lunas</td>
+        <td colspan="4" style="padding:10px 8px;border-top:1px solid #a7f3d0;text-align:right;color:#166534;font-weight:700;font-size:14px;">Payment Status</td>
+        <td style="padding:10px 8px;border-top:1px solid #a7f3d0;text-align:right;color:#166534;font-weight:700;font-size:14px;">Paid in Full</td>
       </tr>"""
-        summary_totals_plain.append("Status         : Lunas")
+        summary_totals_plain.append("Payment Status : Paid in Full")
 
     # Payment instructions & confirmation box (only for unpaid / reminder)
     payment_info_raw = (
@@ -4523,12 +4599,13 @@ def _compose_zoho_email(
         or settings_raw.get("bank_info")
         or DEFAULT_SCHOOL_SETTINGS["bank_details"]
     ).strip()
-    extra_notes_raw = (
+    pdf_footer_raw = (
         settings_raw.get("invoice_notes")
         or settings_raw.get("footer_note")
         or settings_raw.get("invoice_footer")
         or ""
     ).strip()
+    closing_note_raw = email_footer_note or pdf_footer_raw
 
     school_phone_raw = (settings_raw.get("school_phone") or "").strip()
     wa_digits = _normalize_wa_phone(school_phone_raw)
@@ -4536,88 +4613,113 @@ def _compose_zoho_email(
         settings_raw.get("school_email") or settings_raw.get("smtp_email") or ""
     ).strip()
 
+    reminder_note_html = ""
+    reminder_note_plain = ""
+    if is_reminder and email_reminder_note:
+        reminder_note_html = (
+            f'<div style="margin:0 0 18px 0;padding:12px 14px;background:#fffbeb;border-left:4px solid #f59e0b;border-radius:6px;font-size:13px;color:#78350f;">'
+            f"{html_escape(email_reminder_note).replace(chr(10), '<br />')}"
+            f"</div>"
+        )
+        reminder_note_plain = f"{email_reminder_note}\n\n"
+
     if not is_receipt:
         payment_lines_html = html_escape(payment_info_raw).replace("\n", "<br />")
+        payment_note_html = (
+            f'<p style="margin:10px 0 0 0;font-size:13px;color:#334155;">{html_escape(email_payment_note).replace(chr(10), "<br />")}</p>'
+            if email_payment_note
+            else ""
+        )
+        payment_note_plain = f"\n{email_payment_note}\n" if email_payment_note else "\n"
+
         if wa_digits:
             wa_message = url_quote(
-                f"Halo Admin {school_name}, saya ingin konfirmasi pembayaran untuk tagihan {doc_no} atas nama {client_name}."
+                f"Hello {school_name} Admin, I would like to confirm payment for invoice {doc_no} under {client_name}."
             )
             wa_href = f"https://wa.me/{wa_digits}?text={wa_message}"
             confirm_html = (
                 f'<div style="margin-top:14px;">'
                 f'<a href="{wa_href}" style="display:inline-block;background:#059669;color:#ffffff;text-decoration:none;font-size:13px;font-weight:600;padding:10px 16px;border-radius:8px;">'
-                f"Konfirmasi Pembayaran via WhatsApp</a>"
+                f"Confirm Payment via WhatsApp</a>"
                 f"</div>"
             )
             confirm_plain = (
-                f"Konfirmasi pembayaran via WhatsApp ({school_phone_raw}): {wa_href}"
+                f"Confirm payment via WhatsApp ({school_phone_raw}): {wa_href}"
             )
         else:
-            reply_label = html_escape(reply_email) if reply_email else "email ini"
+            reply_label = html_escape(reply_email) if reply_email else "this email"
             confirm_html = (
                 '<p style="margin:10px 0 0 0;font-size:13px;color:#334155;">'
-                f"Setelah melakukan transfer, silakan balas langsung ke email pengirim (<strong>{reply_label}</strong>) dengan melampirkan bukti pembayaran."
+                f"After completing the transfer, please reply directly to this email (<strong>{reply_label}</strong>) with your proof of payment attached."
                 "</p>"
             )
             confirm_plain = (
-                f"Silakan konfirmasi pembayaran dengan membalas email ini ({reply_email or 'Reply-To'})."
+                f"Please confirm your payment by replying to this email ({reply_email or 'Reply-To'}) with your transfer receipt."
             )
+
+        disregard_text = "If you have already made this payment, please kindly disregard this reminder."
+        disregard_html = (
+            f'<p style="margin:16px 0 0 0;font-size:13px;color:#475569;">{disregard_text}</p>'
+            if is_reminder
+            else ""
+        )
+        disregard_plain = f"\n{disregard_text}\n" if is_reminder else ""
 
         payment_box_html = f"""
         <div style="margin-top:20px;padding:16px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;">
-          <div style="font-size:13px;font-weight:700;color:#0f172a;margin-bottom:8px;">Informasi Pembayaran &amp; Konfirmasi</div>
+          <div style="font-size:12px;font-weight:700;letter-spacing:0.4px;color:#0f172a;margin-bottom:8px;">PAYMENT &amp; CONFIRMATION INSTRUCTIONS</div>
           <div style="font-size:13px;color:#334155;line-height:1.55;">{payment_lines_html}</div>
+          {payment_note_html}
           <p style="margin:10px 0 0 0;font-size:13px;color:#475569;">
-            Mohon cantumkan nomor tagihan <strong>{html_escape(doc_no)}</strong> pada berita transfer untuk memudahkan verifikasi.
+            Please include invoice number <strong>{html_escape(doc_no)}</strong> in the transfer reference for faster verification.
           </p>
           {confirm_html}
         </div>
-        <p style="margin:16px 0 0 0;font-size:13px;color:#475569;">
-          Apabila Bapak/Ibu telah melakukan pembayaran sebelum pesan ini diterima, mohon abaikan email pengingat ini.
-        </p>"""
+        {disregard_html}"""
 
         payment_box_plain = (
-            f"\nInformasi Pembayaran:\n"
-            f"{payment_info_raw}\n"
-            f"Mohon cantumkan nomor tagihan {doc_no} pada berita transfer.\n"
-            f"{confirm_plain}\n\n"
-            f"Apabila Bapak/Ibu telah melakukan pembayaran sebelum pesan ini diterima, mohon abaikan pengingat ini.\n"
+            f"\nPAYMENT & CONFIRMATION INSTRUCTIONS:\n"
+            f"{payment_info_raw}"
+            f"{payment_note_plain}"
+            f"Please include invoice number {doc_no} in the transfer reference for faster verification.\n"
+            f"{confirm_plain}\n"
+            f"{disregard_plain}"
         )
     else:
-        footer_text_html = (
-            f'<p style="margin:14px 0 0 0;font-size:13px;color:#475569;font-style:italic;">{html_escape(extra_notes_raw)}</p>'
-            if extra_notes_raw
-            else ""
-        )
         payment_box_html = f"""
         <div style="margin-top:20px;padding:14px 16px;background:#ecfdf5;border:1px solid #a7f3d0;border-radius:10px;font-size:13px;color:#065f46;">
-          Pembayaran Anda telah tercatat lunas di sistem administrasi {html_escape(school_name)}. Dokumen kuitansi resmi terlampir pada email ini sebagai arsip.
-        </div>
-        {footer_text_html}"""
+          Your payment has been recorded as paid in full in {html_escape(school_name)}'s administration system. The official PDF receipt is attached to this email for your records.
+        </div>"""
         payment_box_plain = (
-            f"\nCatatan:\nPembayaran Anda telah tercatat lunas di sistem administrasi {school_name}."
-            + (f"\n{extra_notes_raw}" if extra_notes_raw else "")
-            + "\n"
+            f"\nNote:\nYour payment has been recorded as paid in full in {school_name}'s administration system. "
+            "The official PDF receipt is attached for your records.\n"
         )
 
-    doc_label_title = "Nomor Kuitansi" if is_receipt else "Nomor Invoice"
+    closing_note_html = (
+        f'<p style="margin:16px 0 0 0;font-size:13px;color:#475569;font-style:italic;">{html_escape(closing_note_raw).replace(chr(10), "<br />")}</p>'
+        if closing_note_raw
+        else ""
+    )
+    closing_note_plain = f"\n{closing_note_raw}\n" if closing_note_raw else ""
+
+    doc_label_title = "RECEIPT#" if is_receipt else "INVOICE#"
     due_row_html = (
-        f'<div style="font-size:12px;color:#475569;margin-top:4px;">Tanggal Terbit: <strong style="color:#0f172a;">{html_escape(issue_date_str)}</strong></div>'
+        f'<div style="font-size:12px;color:#475569;margin-top:4px;">DATED: <strong style="color:#0f172a;">{html_escape(issue_date_str)}</strong></div>'
         if is_receipt
         else (
-            f'<div style="font-size:12px;color:#475569;margin-top:4px;">Tanggal Terbit: <strong style="color:#0f172a;">{html_escape(issue_date_str)}</strong></div>'
-            f'<div style="font-size:12px;color:#475569;margin-top:4px;">Jatuh Tempo: <strong style="color:{hero_accent};">{html_escape(due_date_str)}</strong></div>'
+            f'<div style="font-size:12px;color:#475569;margin-top:4px;">DATED: <strong style="color:#0f172a;">{html_escape(issue_date_str)}</strong></div>'
+            f'<div style="font-size:12px;color:#475569;margin-top:4px;">DUE DATE: <strong style="color:{hero_accent};">{html_escape(due_date_str)}</strong></div>'
         )
     )
 
     plain_header_meta = (
-        f"Nomor Kuitansi : {doc_no}\n"
-        f"Tanggal Terbit : {issue_date_str}"
+        f"RECEIPT# : {doc_no}\n"
+        f"DATED    : {issue_date_str}"
         if is_receipt
         else (
-            f"Nomor Invoice  : {doc_no}\n"
-            f"Tanggal Terbit : {issue_date_str}\n"
-            f"Jatuh Tempo    : {due_date_str}"
+            f"INVOICE# : {doc_no}\n"
+            f"DATED    : {issue_date_str}\n"
+            f"DUE DATE : {due_date_str}"
         )
     )
 
@@ -4625,23 +4727,25 @@ def _compose_zoho_email(
         f"{foundation_name.upper()}\n"
         f"{school_name} - {subtitle_address}\n"
         f"Status: {badge_text}\n\n"
-        f"Yth. Bapak/Ibu {client_name},\n\n"
+        f"Dear {client_name},\n\n"
         f"{intro_text}\n\n"
+        f"{reminder_note_plain}"
         f"{plain_header_meta}\n"
         f"{hero_label} : {hero_amount_str}\n\n"
-        f"Rincian Item Tagihan:\n"
+        f"Invoice Items:\n"
         f"{items_plain_block}\n\n"
         + "\n".join(summary_totals_plain)
         + "\n"
         + payment_box_plain
-        + f"\nHormat kami,\n"
-        f"Bagian Administrasi & Keuangan\n"
+        + closing_note_plain
+        + f"\nBest regards,\n"
+        f"Finance & Administration\n"
         f"{school_name} - {foundation_name}\n"
-        f"Portal Administrasi: https://tec-accounting.my.id\n"
+        f"Portal: https://tec-accounting.my.id\n"
     )
 
     html_body = f"""<!DOCTYPE html>
-<html lang="id">
+<html lang="en">
   <body style="margin:0;padding:24px 12px;background-color:#f4f6f9;font-family:Arial,Helvetica,sans-serif;color:#0f172a;">
     <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;">
       <tr>
@@ -4664,34 +4768,35 @@ def _compose_zoho_email(
       </tr>
       <tr>
         <td style="padding:24px;font-size:14px;line-height:1.6;color:#1e293b;">
-          <p style="margin:0 0 12px 0;">Yth. Bapak/Ibu <strong>{html_escape(client_name)}</strong>,</p>
+          <p style="margin:0 0 12px 0;">Dear <strong>{html_escape(client_name)}</strong>,</p>
           <p style="margin:0 0 18px 0;">{html_escape(intro_text)}</p>
+          {reminder_note_html}
 
-          <!-- Kotak Sorotan Nominal (Hero Amount Card) -->
+          <!-- Hero Amount Card -->
           <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="background:{hero_bg};border:1px solid {hero_border};border-radius:10px;margin-bottom:20px;">
             <tr>
               <td style="padding:16px 18px;vertical-align:middle;">
-                <div style="font-size:12px;font-weight:600;color:#475569;">{html_escape(hero_label)}</div>
+                <div style="font-size:12px;font-weight:700;letter-spacing:0.4px;color:#475569;">{html_escape(hero_label)}</div>
                 <div style="font-size:26px;font-weight:700;color:{hero_accent};line-height:1.2;margin-top:4px;">{html_escape(hero_amount_str)}</div>
               </td>
               <td style="padding:16px 18px;vertical-align:middle;text-align:right;">
-                <div style="font-size:11px;color:#64748b;">{html_escape(doc_label_title)}</div>
+                <div style="font-size:11px;font-weight:700;letter-spacing:0.4px;color:#64748b;">{html_escape(doc_label_title)}</div>
                 <div style="font-size:14px;font-weight:700;color:#0f172a;margin-top:2px;">{html_escape(doc_no)}</div>
                 {due_row_html}
               </td>
             </tr>
           </table>
 
-          <!-- Tabel Rincian Item Tagihan -->
-          <div style="font-size:13px;font-weight:700;color:#0f172a;margin-bottom:8px;">Rincian Item Tagihan</div>
+          <!-- Itemized Table -->
+          <div style="font-size:13px;font-weight:700;color:#0f172a;margin-bottom:8px;">Invoice Items</div>
           <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="border-collapse:collapse;border:1px solid #e2e8f0;border-radius:8px;overflow:hidden;">
             <thead>
               <tr style="background:#f8fafc;color:#475569;font-size:12px;">
-                <th style="padding:10px 8px;border-bottom:1px solid #e2e8f0;text-align:center;width:36px;">No</th>
-                <th style="padding:10px 8px;border-bottom:1px solid #e2e8f0;text-align:left;">Keterangan / Item</th>
-                <th style="padding:10px 8px;border-bottom:1px solid #e2e8f0;text-align:center;width:44px;">Qty</th>
-                <th style="padding:10px 8px;border-bottom:1px solid #e2e8f0;text-align:right;">Harga Satuan</th>
-                <th style="padding:10px 8px;border-bottom:1px solid #e2e8f0;text-align:right;">Subtotal</th>
+                <th style="padding:10px 8px;border-bottom:1px solid #e2e8f0;text-align:center;width:36px;">NO</th>
+                <th style="padding:10px 8px;border-bottom:1px solid #e2e8f0;text-align:left;">ITEM</th>
+                <th style="padding:10px 8px;border-bottom:1px solid #e2e8f0;text-align:center;width:44px;">QTY</th>
+                <th style="padding:10px 8px;border-bottom:1px solid #e2e8f0;text-align:right;">UNIT PRICE</th>
+                <th style="padding:10px 8px;border-bottom:1px solid #e2e8f0;text-align:right;">SUBTOTAL</th>
               </tr>
             </thead>
             <tbody>
@@ -4703,14 +4808,15 @@ def _compose_zoho_email(
           </table>
 
           {payment_box_html}
+          {closing_note_html}
 
           <p style="margin:22px 0 0 0;font-size:13px;color:#334155;">
-            Hormat kami,<br />
-            <strong>Bagian Administrasi &amp; Keuangan</strong><br />
-            {html_escape(school_name)} — {html_escape(foundation_name)}
+            Best regards,<br />
+            <strong>Finance &amp; Administration</strong><br />
+            {html_escape(school_name)} - {html_escape(foundation_name)}
           </p>
           <p style="margin:12px 0 0 0;font-size:12px;color:#64748b;">
-            Portal Administrasi: <a href="https://tec-accounting.my.id" style="color:#4f46e5;text-decoration:none;">https://tec-accounting.my.id</a>
+            Portal: <a href="https://tec-accounting.my.id" style="color:#4f46e5;text-decoration:none;">https://tec-accounting.my.id</a>
           </p>
         </td>
       </tr>
