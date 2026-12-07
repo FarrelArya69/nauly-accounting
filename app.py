@@ -80,9 +80,16 @@ DEFAULT_SCHOOL_SETTINGS: dict[str, Any] = {
     "school_email": "",
     "bank_details": "Bank Transfer - Foundation Account (Dancing Bee School)",
     "footer_note": "Thank you for your payment. Please keep this document for your records.",
-    "email_payment_note": "Please include the invoice number in your bank transfer description for faster verification.",
-    "email_reminder_note": "If you have already made this payment, please kindly disregard this reminder.",
-    "email_footer_note": "Thank you for your continued trust and cooperation.",
+    "email_header_color": "#4f46e5",
+    "email_invoice_intro": "Please find attached your invoice from Dancing Bee School.",
+    "email_reminder_intro": "This is a friendly reminder regarding your invoice from Dancing Bee School. Please find your invoice attached.",
+    "email_receipt_intro": "Thank you for your payment. Please find attached your official receipt from Dancing Bee School.",
+    "email_payment_instructions": (
+        "Bank Transfer — Foundation Account (Dancing Bee School)\n"
+        "Please include the invoice number in your bank transfer description for faster verification."
+    ),
+    "email_disclaimer_note": "If you have already paid, please accept our apologies and kindly ignore this payment reminder.",
+    "email_signature_name": "Office",
     "smtp_email": os.getenv("SMTP_EMAIL", "").strip(),
     "smtp_app_password": (os.getenv("SMTP_PASSWORD") or os.getenv("SMTP_APP_PASSWORD") or "").strip(),
     "auto_reminder_enabled": True,
@@ -666,9 +673,13 @@ def run_startup_migrations() -> None:
                     school_email          VARCHAR(120),
                     bank_details          TEXT,
                     footer_note           TEXT,
-                    email_payment_note    TEXT,
-                    email_reminder_note   TEXT,
-                    email_footer_note     TEXT,
+                    email_header_color    VARCHAR(20),
+                    email_invoice_intro   TEXT,
+                    email_reminder_intro  TEXT,
+                    email_receipt_intro        TEXT,
+                    email_payment_instructions TEXT,
+                    email_disclaimer_note      TEXT,
+                    email_signature_name       VARCHAR(120),
                     smtp_email            VARCHAR(150) NULL,
                     smtp_app_password     VARCHAR(150) NULL,
                     auto_reminder_enabled BOOLEAN NOT NULL DEFAULT TRUE,
@@ -679,9 +690,13 @@ def run_startup_migrations() -> None:
             cur.execute(
                 """
                 ALTER TABLE school_settings
-                ADD COLUMN IF NOT EXISTS email_payment_note TEXT,
-                ADD COLUMN IF NOT EXISTS email_reminder_note TEXT,
-                ADD COLUMN IF NOT EXISTS email_footer_note TEXT,
+                ADD COLUMN IF NOT EXISTS email_header_color VARCHAR(20),
+                ADD COLUMN IF NOT EXISTS email_invoice_intro TEXT,
+                ADD COLUMN IF NOT EXISTS email_reminder_intro TEXT,
+                ADD COLUMN IF NOT EXISTS email_receipt_intro TEXT,
+                ADD COLUMN IF NOT EXISTS email_payment_instructions TEXT,
+                ADD COLUMN IF NOT EXISTS email_disclaimer_note TEXT,
+                ADD COLUMN IF NOT EXISTS email_signature_name VARCHAR(120),
                 ADD COLUMN IF NOT EXISTS smtp_email VARCHAR(150) NULL,
                 ADD COLUMN IF NOT EXISTS smtp_app_password VARCHAR(150) NULL,
                 ADD COLUMN IF NOT EXISTS auto_reminder_enabled BOOLEAN NOT NULL DEFAULT TRUE,
@@ -693,10 +708,11 @@ def run_startup_migrations() -> None:
                 INSERT INTO school_settings (
                     id, school_name, foundation_name, school_address,
                     school_phone, school_email, bank_details, footer_note,
-                    email_payment_note, email_reminder_note, email_footer_note,
+                    email_header_color, email_invoice_intro, email_reminder_intro,
+                    email_receipt_intro, email_payment_instructions, email_disclaimer_note, email_signature_name,
                     smtp_email, smtp_app_password, auto_reminder_enabled, reminder_days_before
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT (id) DO NOTHING;
                 """,
                 (
@@ -708,9 +724,13 @@ def run_startup_migrations() -> None:
                     DEFAULT_SCHOOL_SETTINGS["school_email"],
                     "Bank Transfer — Foundation Account (Dancing Bee School)",
                     DEFAULT_SCHOOL_SETTINGS["footer_note"],
-                    DEFAULT_SCHOOL_SETTINGS["email_payment_note"],
-                    DEFAULT_SCHOOL_SETTINGS["email_reminder_note"],
-                    DEFAULT_SCHOOL_SETTINGS["email_footer_note"],
+                    DEFAULT_SCHOOL_SETTINGS["email_header_color"],
+                    DEFAULT_SCHOOL_SETTINGS["email_invoice_intro"],
+                    DEFAULT_SCHOOL_SETTINGS["email_reminder_intro"],
+                    DEFAULT_SCHOOL_SETTINGS["email_receipt_intro"],
+                    DEFAULT_SCHOOL_SETTINGS["email_payment_instructions"],
+                    DEFAULT_SCHOOL_SETTINGS["email_disclaimer_note"],
+                    DEFAULT_SCHOOL_SETTINGS["email_signature_name"],
                     DEFAULT_SCHOOL_SETTINGS["smtp_email"],
                     DEFAULT_SCHOOL_SETTINGS["smtp_app_password"],
                     True,
@@ -1538,9 +1558,13 @@ class SchoolSettingsBase(BaseModel):
     school_email: Optional[str] = Field(default="", max_length=120)
     bank_details: Optional[str] = ""
     footer_note: Optional[str] = ""
-    email_payment_note: Optional[str] = ""
-    email_reminder_note: Optional[str] = ""
-    email_footer_note: Optional[str] = ""
+    email_header_color: Optional[str] = Field(default="#4f46e5", max_length=20)
+    email_invoice_intro: Optional[str] = ""
+    email_reminder_intro: Optional[str] = ""
+    email_receipt_intro: Optional[str] = ""
+    email_payment_instructions: Optional[str] = ""
+    email_disclaimer_note: Optional[str] = ""
+    email_signature_name: Optional[str] = Field(default="Office", max_length=120)
     smtp_email: Optional[str] = Field(default="", max_length=150)
     auto_reminder_enabled: bool = True
     reminder_days_before: int = Field(default=3, ge=0, le=30)
@@ -1555,15 +1579,26 @@ class SchoolSettingsBase(BaseModel):
     def validate_foundation_name(cls, value: str) -> str:
         return _strip_non_empty(value, "Foundation name")
 
+    @field_validator("email_header_color")
+    @classmethod
+    def validate_email_header_color(cls, value: Optional[str]) -> str:
+        cleaned = (value or "").strip()
+        if re.fullmatch(r"#[0-9a-fA-F]{6}", cleaned):
+            return cleaned.lower()
+        return "#4f46e5"
+
     @field_validator(
         "school_address",
         "school_phone",
         "school_email",
         "bank_details",
         "footer_note",
-        "email_payment_note",
-        "email_reminder_note",
-        "email_footer_note",
+        "email_invoice_intro",
+        "email_reminder_intro",
+        "email_receipt_intro",
+        "email_payment_instructions",
+        "email_disclaimer_note",
+        "email_signature_name",
         "smtp_email",
     )
     @classmethod
@@ -1819,12 +1854,16 @@ def _send_system_html_email(
     if not smtp_email or not smtp_password:
         raise RuntimeError("Gmail SMTP settings are not configured.")
 
+    sender_name = (
+        settings_raw.get("school_name") or DEFAULT_SCHOOL_SETTINGS["school_name"]
+    ).strip()
     msg = _build_rfc_mime_email(
         smtp_email=smtp_email,
         recipient_email=recipient_email,
         subject=subject,
         plain_body=plain_body,
         html_body=html_body,
+        sender_label=sender_name,
     )
 
     with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=25) as server:
@@ -2559,7 +2598,8 @@ def _get_school_settings_raw(cur: Any) -> dict[str, Any]:
         """
         SELECT id, school_name, foundation_name, school_address,
                school_phone, school_email, bank_details, footer_note,
-               email_payment_note, email_reminder_note, email_footer_note,
+               email_header_color, email_invoice_intro, email_reminder_intro,
+               email_receipt_intro, email_payment_instructions, email_disclaimer_note, email_signature_name,
                smtp_email, smtp_app_password, auto_reminder_enabled, reminder_days_before
         FROM school_settings
         WHERE id = 1;
@@ -2568,6 +2608,8 @@ def _get_school_settings_raw(cur: Any) -> dict[str, Any]:
     row = cur.fetchone()
     if row is None:
         return dict(DEFAULT_SCHOOL_SETTINGS)
+    raw_color = (row.get("email_header_color") or "").strip()
+    header_color = raw_color.lower() if re.fullmatch(r"#[0-9a-fA-F]{6}", raw_color) else DEFAULT_SCHOOL_SETTINGS["email_header_color"]
     return {
         "id": row["id"],
         "school_name": row["school_name"],
@@ -2577,20 +2619,36 @@ def _get_school_settings_raw(cur: Any) -> dict[str, Any]:
         "school_email": row.get("school_email") or "",
         "bank_details": row.get("bank_details") or "",
         "footer_note": row.get("footer_note") or "",
-        "email_payment_note": (
-            row.get("email_payment_note")
-            if row.get("email_payment_note") is not None
-            else DEFAULT_SCHOOL_SETTINGS["email_payment_note"]
+        "email_header_color": header_color,
+        "email_invoice_intro": (
+            row.get("email_invoice_intro")
+            if row.get("email_invoice_intro") is not None
+            else DEFAULT_SCHOOL_SETTINGS["email_invoice_intro"]
         ),
-        "email_reminder_note": (
-            row.get("email_reminder_note")
-            if row.get("email_reminder_note") is not None
-            else DEFAULT_SCHOOL_SETTINGS["email_reminder_note"]
+        "email_reminder_intro": (
+            row.get("email_reminder_intro")
+            if row.get("email_reminder_intro") is not None
+            else DEFAULT_SCHOOL_SETTINGS["email_reminder_intro"]
         ),
-        "email_footer_note": (
-            row.get("email_footer_note")
-            if row.get("email_footer_note") is not None
-            else DEFAULT_SCHOOL_SETTINGS["email_footer_note"]
+        "email_receipt_intro": (
+            row.get("email_receipt_intro")
+            if row.get("email_receipt_intro") is not None
+            else DEFAULT_SCHOOL_SETTINGS["email_receipt_intro"]
+        ),
+        "email_payment_instructions": (
+            row.get("email_payment_instructions")
+            if row.get("email_payment_instructions") is not None
+            else DEFAULT_SCHOOL_SETTINGS["email_payment_instructions"]
+        ),
+        "email_disclaimer_note": (
+            row.get("email_disclaimer_note")
+            if row.get("email_disclaimer_note") is not None
+            else DEFAULT_SCHOOL_SETTINGS["email_disclaimer_note"]
+        ),
+        "email_signature_name": (
+            row.get("email_signature_name")
+            if row.get("email_signature_name") is not None
+            else DEFAULT_SCHOOL_SETTINGS["email_signature_name"]
         ),
         "smtp_email": (row.get("smtp_email") or DEFAULT_SCHOOL_SETTINGS["smtp_email"] or "").strip(),
         "smtp_app_password": (row.get("smtp_app_password") or DEFAULT_SCHOOL_SETTINGS["smtp_app_password"] or "").strip(),
@@ -2614,9 +2672,37 @@ def _to_public_settings(raw: dict[str, Any]) -> SchoolSettingsOut:
         school_email=raw.get("school_email") or "",
         bank_details=raw.get("bank_details") or "",
         footer_note=raw.get("footer_note") or "",
-        email_payment_note=raw.get("email_payment_note") or "",
-        email_reminder_note=raw.get("email_reminder_note") or "",
-        email_footer_note=raw.get("email_footer_note") or "",
+        email_header_color=raw.get("email_header_color") or DEFAULT_SCHOOL_SETTINGS["email_header_color"],
+        email_invoice_intro=(
+            raw.get("email_invoice_intro")
+            if raw.get("email_invoice_intro") is not None
+            else DEFAULT_SCHOOL_SETTINGS["email_invoice_intro"]
+        ),
+        email_reminder_intro=(
+            raw.get("email_reminder_intro")
+            if raw.get("email_reminder_intro") is not None
+            else DEFAULT_SCHOOL_SETTINGS["email_reminder_intro"]
+        ),
+        email_receipt_intro=(
+            raw.get("email_receipt_intro")
+            if raw.get("email_receipt_intro") is not None
+            else DEFAULT_SCHOOL_SETTINGS["email_receipt_intro"]
+        ),
+        email_payment_instructions=(
+            raw.get("email_payment_instructions")
+            if raw.get("email_payment_instructions") is not None
+            else DEFAULT_SCHOOL_SETTINGS["email_payment_instructions"]
+        ),
+        email_disclaimer_note=(
+            raw.get("email_disclaimer_note")
+            if raw.get("email_disclaimer_note") is not None
+            else DEFAULT_SCHOOL_SETTINGS["email_disclaimer_note"]
+        ),
+        email_signature_name=(
+            raw.get("email_signature_name")
+            if raw.get("email_signature_name") is not None
+            else DEFAULT_SCHOOL_SETTINGS["email_signature_name"]
+        ),
         smtp_email=raw.get("smtp_email") or "",
         has_smtp_password=bool(raw.get("smtp_app_password")),
         auto_reminder_enabled=bool(raw.get("auto_reminder_enabled", True)),
@@ -2645,6 +2731,7 @@ def get_school_settings(
 
 
 @app.put("/api/settings", tags=["Settings"])
+@app.post("/api/settings", tags=["Settings"])
 def update_school_settings(
     payload: SchoolSettingsUpdate,
     _current_user: dict[str, Any] = Depends(get_current_user),
@@ -2665,10 +2752,11 @@ def update_school_settings(
                 INSERT INTO school_settings (
                     id, school_name, foundation_name, school_address,
                     school_phone, school_email, bank_details, footer_note,
-                    email_payment_note, email_reminder_note, email_footer_note,
+                    email_header_color, email_invoice_intro, email_reminder_intro,
+                    email_receipt_intro, email_payment_instructions, email_disclaimer_note, email_signature_name,
                     smtp_email, smtp_app_password, auto_reminder_enabled, reminder_days_before
                 )
-                VALUES (1, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                VALUES (1, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT (id) DO UPDATE SET
                     school_name = EXCLUDED.school_name,
                     foundation_name = EXCLUDED.foundation_name,
@@ -2677,16 +2765,21 @@ def update_school_settings(
                     school_email = EXCLUDED.school_email,
                     bank_details = EXCLUDED.bank_details,
                     footer_note = EXCLUDED.footer_note,
-                    email_payment_note = EXCLUDED.email_payment_note,
-                    email_reminder_note = EXCLUDED.email_reminder_note,
-                    email_footer_note = EXCLUDED.email_footer_note,
+                    email_header_color = EXCLUDED.email_header_color,
+                    email_invoice_intro = EXCLUDED.email_invoice_intro,
+                    email_reminder_intro = EXCLUDED.email_reminder_intro,
+                    email_receipt_intro = EXCLUDED.email_receipt_intro,
+                    email_payment_instructions = EXCLUDED.email_payment_instructions,
+                    email_disclaimer_note = EXCLUDED.email_disclaimer_note,
+                    email_signature_name = EXCLUDED.email_signature_name,
                     smtp_email = EXCLUDED.smtp_email,
                     smtp_app_password = EXCLUDED.smtp_app_password,
                     auto_reminder_enabled = EXCLUDED.auto_reminder_enabled,
                     reminder_days_before = EXCLUDED.reminder_days_before
                 RETURNING id, school_name, foundation_name, school_address,
                           school_phone, school_email, bank_details, footer_note,
-                          email_payment_note, email_reminder_note, email_footer_note,
+                          email_header_color, email_invoice_intro, email_reminder_intro,
+                          email_receipt_intro, email_payment_instructions, email_disclaimer_note, email_signature_name,
                           smtp_email, smtp_app_password, auto_reminder_enabled, reminder_days_before;
                 """,
                 (
@@ -2697,9 +2790,13 @@ def update_school_settings(
                     payload.school_email or "",
                     payload.bank_details or "",
                     payload.footer_note or "",
-                    payload.email_payment_note or "",
-                    payload.email_reminder_note or "",
-                    payload.email_footer_note or "",
+                    payload.email_header_color or "#4f46e5",
+                    payload.email_invoice_intro or "",
+                    payload.email_reminder_intro or "",
+                    payload.email_receipt_intro or "",
+                    payload.email_payment_instructions or "",
+                    payload.email_disclaimer_note or "",
+                    payload.email_signature_name or "",
                     payload.smtp_email or "",
                     effective_password,
                     payload.auto_reminder_enabled,
@@ -4359,16 +4456,10 @@ def _build_invoice_pdf_bytes(
 EmailTypeLiteral = Literal["INVOICE", "RECEIPT", "APPROACHING", "DUE_TODAY", "OVERDUE"]
 
 
-def _format_rupiah_id(value: Decimal) -> str:
-    """Format Decimal IDR amount using Indonesian separators (e.g. Rp 750.000)."""
-    quantized = value.quantize(Decimal("0.01"))
-    whole = int(quantized)
-    cents = int(abs((quantized - Decimal(whole)) * 100))
-    whole_str = f"{abs(whole):,}".replace(",", ".")
-    sign = "-" if quantized < 0 else ""
-    if cents:
-        return f"{sign}Rp {whole_str},{cents:02d}"
-    return f"{sign}Rp {whole_str}"
+def _format_idr_email(value: Decimal) -> str:
+    """Format Decimal monetary amount cleanly for email summaries (e.g. IDR 1,000,000.00)."""
+    quantized = Decimal(value or 0).quantize(Decimal("0.01"))
+    return f"IDR {quantized:,.2f}"
 
 
 def _format_date_en(value: Any) -> str:
@@ -4380,36 +4471,21 @@ def _format_date_en(value: Any) -> str:
     return str(value or "-")
 
 
-def _normalize_wa_phone(raw_phone: Optional[str]) -> str:
-    """Normalize local Indonesian phone number into wa.me digits (e.g. 62812...)."""
-    digits = re.sub(r"\D+", "", raw_phone or "")
-    if not digits:
-        return ""
-    if digits.startswith("0"):
-        digits = f"62{digits[1:]}"
-    elif digits.startswith("8"):
-        digits = f"62{digits}"
-    return digits if len(digits) >= 9 else ""
-
-
 def _compose_zoho_email(
     invoice: dict[str, Any],
     settings_raw: dict[str, Any],
     email_type: EmailTypeLiteral,
     items: Optional[list[dict[str, Any]]] = None,
 ) -> tuple[str, str, str]:
-    """Build structured 600px full-English administrative HTML + synchronized plain-text email."""
+    """Build concise 600px Zoho Books-style HTML + synchronized plain-text billing email."""
+    _ = items  # PDF attachment carries full itemized lines; email summary stays concise.
     inv_id = int(invoice["id"])
     total_amount = Decimal(invoice.get("amount") or 0)
-    school_name = (settings_raw.get("school_name") or DEFAULT_SCHOOL_SETTINGS["school_name"]).strip()
-    foundation_name = (
-        settings_raw.get("foundation_name") or DEFAULT_SCHOOL_SETTINGS["foundation_name"]
-    ).strip()
-    subtitle_address = (
-        settings_raw.get("school_address") or DEFAULT_SCHOOL_SETTINGS["school_address"]
+    school_name = (
+        settings_raw.get("school_name") or DEFAULT_SCHOOL_SETTINGS["school_name"]
     ).strip()
 
-    client_name = (invoice.get("client_name") or "Parent / Guardian").strip()
+    client_name = (invoice.get("client_name") or "").strip() or "Parent/Guardian"
     is_receipt = email_type == "RECEIPT"
     is_reminder = email_type in ("APPROACHING", "DUE_TODAY", "OVERDUE")
     doc_no = f"RCP-{inv_id:06d}" if is_receipt else f"INV-{inv_id:06d}"
@@ -4424,399 +4500,174 @@ def _compose_zoho_email(
 
     raw_paid = Decimal(invoice.get("paid_amount") or 0)
     if is_receipt or str(invoice.get("status") or "").upper() == "PAID":
-        paid_amount = max(total_amount, raw_paid)
-        remaining_amount = Decimal("0.00")
+        display_amount = max(total_amount, raw_paid)
     else:
-        paid_amount = max(Decimal("0.00"), min(raw_paid, total_amount))
-        remaining_amount = max(Decimal("0.00"), total_amount - paid_amount)
+        paid_clamped = max(Decimal("0.00"), min(raw_paid, total_amount))
+        remaining_amount = max(Decimal("0.00"), total_amount - paid_clamped)
+        display_amount = remaining_amount if paid_clamped > 0 else total_amount
+    amount_str = _format_idr_email(display_amount)
 
-    hero_label = (
-        "TOTAL PAID"
-        if is_receipt
-        else ("BALANCE DUE" if paid_amount > 0 else "TOTAL AMOUNT")
-    )
-    hero_amount_val = paid_amount if is_receipt else remaining_amount
-    hero_amount_str = _format_rupiah_id(hero_amount_val)
-    total_amount_str = _format_rupiah_id(total_amount)
-    paid_amount_str = _format_rupiah_id(paid_amount)
-    remaining_amount_str = _format_rupiah_id(remaining_amount)
+    raw_color = str(settings_raw.get("email_header_color") or "").strip()
+    header_color = raw_color.lower() if re.fullmatch(r"#[0-9a-fA-F]{6}", raw_color) else "#4f46e5"
 
-    # Clean English subject lines & visual status badges
+    raw_signature = settings_raw.get("email_signature_name")
+    signature_name = (
+        DEFAULT_SCHOOL_SETTINGS["email_signature_name"]
+        if raw_signature is None
+        else str(raw_signature)
+    ).strip() or "Office"
+
+    def _resolve_custom_text(key: str, default_text: str) -> str:
+        raw_val = settings_raw.get(key)
+        text = (DEFAULT_SCHOOL_SETTINGS[key] if raw_val is None else str(raw_val)).strip()
+        if not text:
+            text = default_text
+        return text.replace("{school_name}", school_name).replace("{doc_no}", doc_no)
+
     if is_receipt:
         subject = f"Receipt - #{doc_no} ({school_name})"
-        badge_text = "PAID"
-        badge_bg, badge_fg, badge_border = "#dcfce7", "#166534", "#86efac"
-        hero_bg, hero_border, hero_accent = "#ecfdf5", "#a7f3d0", "#047857"
-    elif email_type == "OVERDUE":
+        intro_text = _resolve_custom_text(
+            "email_receipt_intro",
+            f"Thank you for your payment. Please find attached your official receipt from {school_name}.",
+        )
+    elif is_reminder:
         subject = f"Reminder - #{doc_no} ({school_name})"
-        badge_text = "OVERDUE"
-        badge_bg, badge_fg, badge_border = "#fee2e2", "#991b1b", "#fca5a5"
-        hero_bg, hero_border, hero_accent = "#fff1f2", "#fecdd3", "#be123c"
-    elif email_type == "DUE_TODAY":
-        subject = f"Reminder - #{doc_no} ({school_name})"
-        badge_text = "DUE TODAY"
-        badge_bg, badge_fg, badge_border = "#fee2e2", "#991b1b", "#fca5a5"
-        hero_bg, hero_border, hero_accent = "#fff1f2", "#fecdd3", "#be123c"
-    elif email_type == "APPROACHING":
-        subject = f"Reminder - #{doc_no} ({school_name})"
-        badge_text = "UNPAID"
-        badge_bg, badge_fg, badge_border = "#fef3c7", "#92400e", "#fcd34d"
-        hero_bg, hero_border, hero_accent = "#fffbeb", "#fde68a", "#b45309"
+        intro_text = _resolve_custom_text(
+            "email_reminder_intro",
+            f"This is a friendly reminder regarding your invoice from {school_name}. Please find your invoice attached.",
+        )
     else:
         subject = f"Invoice #{doc_no} - {school_name}"
-        badge_text = "UNPAID"
-        badge_bg, badge_fg, badge_border = "#fef3c7", "#92400e", "#fcd34d"
-        hero_bg, hero_border, hero_accent = "#eef2ff", "#c7d2fe", "#4338ca"
+        intro_text = _resolve_custom_text(
+            "email_invoice_intro",
+            f"Please find attached your invoice from {school_name}.",
+        )
 
-    intro_messages = {
-        "INVOICE": (
-            f"Please find below the details of your school administration invoice from {school_name}. "
-            "The official PDF invoice is attached to this email for your records."
-        ),
-        "APPROACHING": (
-            f"This is a friendly reminder regarding your administration invoice from {school_name}, "
-            "which is approaching its scheduled due date."
-        ),
-        "DUE_TODAY": (
-            f"This is a friendly reminder regarding your administration invoice from {school_name}, "
-            "which is due today."
-        ),
-        "OVERDUE": (
-            f"This is a gentle reminder regarding your administration invoice from {school_name}, "
-            "which is past its scheduled due date."
-        ),
-        "RECEIPT": (
-            f"Thank you for your payment. Your transaction has been recorded as paid in full at {school_name}. "
-            "Below is your payment summary, and the official PDF receipt is attached to this email."
-        ),
-    }
-    intro_text = intro_messages[email_type]
+    doc_label = "RECEIPT#" if is_receipt else "INVOICE#"
+    row3_label = "STATUS" if is_receipt else "DUE DATE"
+    row3_value = "Paid in Full" if is_receipt else due_date_str
+    row3_color = "#059669" if is_receipt else "#d97706"
 
-    email_payment_note = (
-        settings_raw.get("email_payment_note")
-        or DEFAULT_SCHOOL_SETTINGS.get("email_payment_note")
-        or ""
+    raw_payment_instructions = settings_raw.get("email_payment_instructions")
+    payment_instructions_text = (
+        DEFAULT_SCHOOL_SETTINGS["email_payment_instructions"]
+        if raw_payment_instructions is None
+        else str(raw_payment_instructions)
     ).strip()
-    email_reminder_note = (
-        settings_raw.get("email_reminder_note")
-        or DEFAULT_SCHOOL_SETTINGS.get("email_reminder_note")
-        or ""
-    ).strip()
-    email_footer_note = (
-        settings_raw.get("email_footer_note")
-        or DEFAULT_SCHOOL_SETTINGS.get("email_footer_note")
-        or ""
-    ).strip()
-
-    # Build normalized line items from invoice_items (fallback to single summary line)
-    normalized_items: list[dict[str, Any]] = []
-    for raw_item in items or []:
-        desc = str(raw_item.get("description") or "School Administration Fee").strip()
-        qty_raw = raw_item.get("qty") if raw_item.get("qty") is not None else raw_item.get("quantity")
-        try:
-            qty = max(1, int(qty_raw)) if qty_raw is not None else 1
-        except (TypeError, ValueError):
-            qty = 1
-        unit_price = Decimal(raw_item.get("price") or raw_item.get("unit_price") or 0)
-        subtotal = Decimal(raw_item.get("subtotal")) if raw_item.get("subtotal") is not None else (unit_price * qty)
-        normalized_items.append(
-            {
-                "description": desc,
-                "qty": qty,
-                "unit_price": unit_price,
-                "subtotal": subtotal,
-            }
+    if payment_instructions_text:
+        payment_instructions_text = (
+            payment_instructions_text.replace("{school_name}", school_name).replace("{doc_no}", doc_no)
         )
-
-    if not normalized_items:
-        normalized_items.append(
-            {
-                "description": "School Administration Fee",
-                "qty": 1,
-                "unit_price": total_amount,
-                "subtotal": total_amount,
-            }
+        payment_instructions_lines_html = html_escape(payment_instructions_text).replace("\n", "<br />")
+        payment_instructions_html = (
+            '<div style="margin-top:16px;padding:12px 16px;background-color:#f8fafc;'
+            'border:1px solid #e2e8f0;border-radius:6px;">'
+            '<div style="font-size:11px;font-weight:700;letter-spacing:0.4px;color:#0f172a;'
+            'text-transform:uppercase;margin-bottom:6px;">PAYMENT &amp; CONFIRMATION INSTRUCTIONS</div>'
+            f'<div style="font-size:12.5px;line-height:1.55;color:#475569;">{payment_instructions_lines_html}</div>'
+            "</div>"
         )
-
-    item_rows_html_parts: list[str] = []
-    item_lines_plain: list[str] = []
-    for idx, it in enumerate(normalized_items, start=1):
-        unit_str = _format_rupiah_id(it["unit_price"])
-        sub_str = _format_rupiah_id(it["subtotal"])
-        row_bg = "#ffffff" if idx % 2 == 1 else "#f8fafc"
-        item_rows_html_parts.append(
-            f"""
-            <tr style="background:{row_bg};">
-              <td style="padding:10px 8px;border-bottom:1px solid #e2e8f0;color:#64748b;text-align:center;font-size:13px;">{idx}</td>
-              <td style="padding:10px 8px;border-bottom:1px solid #e2e8f0;color:#0f172a;font-weight:500;font-size:13px;">{html_escape(it['description'])}</td>
-              <td style="padding:10px 8px;border-bottom:1px solid #e2e8f0;color:#475569;text-align:center;font-size:13px;">{it['qty']}</td>
-              <td style="padding:10px 8px;border-bottom:1px solid #e2e8f0;color:#475569;text-align:right;white-space:nowrap;font-size:13px;">{html_escape(unit_str)}</td>
-              <td style="padding:10px 8px;border-bottom:1px solid #e2e8f0;color:#0f172a;font-weight:600;text-align:right;white-space:nowrap;font-size:13px;">{html_escape(sub_str)}</td>
-            </tr>"""
-        )
-        item_lines_plain.append(
-            f"  {idx}. {it['description']} ({it['qty']} x {unit_str}) = {sub_str}"
-        )
-
-    items_rows_html = "".join(item_rows_html_parts)
-    items_plain_block = "\n".join(item_lines_plain)
-
-    # Totals summary rows (HTML & plain)
-    summary_totals_html = f"""
-      <tr>
-        <td colspan="4" style="padding:8px;text-align:right;color:#475569;font-size:13px;">Total Amount</td>
-        <td style="padding:8px;text-align:right;color:#0f172a;font-weight:600;white-space:nowrap;font-size:13px;">{html_escape(total_amount_str)}</td>
-      </tr>"""
-    summary_totals_plain = [f"Total Amount   : {total_amount_str}"]
-
-    if paid_amount > 0 or is_receipt:
-        summary_totals_html += f"""
-      <tr>
-        <td colspan="4" style="padding:6px 8px;text-align:right;color:#047857;font-size:13px;">Amount Paid</td>
-        <td style="padding:6px 8px;text-align:right;color:#047857;font-weight:600;white-space:nowrap;font-size:13px;">{html_escape(paid_amount_str)}</td>
-      </tr>"""
-        summary_totals_plain.append(f"Amount Paid    : {paid_amount_str}")
-
-    if not is_receipt:
-        summary_totals_html += f"""
-      <tr style="background:#f8fafc;">
-        <td colspan="4" style="padding:10px 8px;border-top:1px solid #cbd5e1;text-align:right;color:#0f172a;font-weight:700;font-size:14px;">Balance Due</td>
-        <td style="padding:10px 8px;border-top:1px solid #cbd5e1;text-align:right;color:{hero_accent};font-weight:700;white-space:nowrap;font-size:14px;">{html_escape(remaining_amount_str)}</td>
-      </tr>"""
-        summary_totals_plain.append(f"Balance Due    : {remaining_amount_str}")
-    else:
-        summary_totals_html += """
-      <tr style="background:#ecfdf5;">
-        <td colspan="4" style="padding:10px 8px;border-top:1px solid #a7f3d0;text-align:right;color:#166534;font-weight:700;font-size:14px;">Payment Status</td>
-        <td style="padding:10px 8px;border-top:1px solid #a7f3d0;text-align:right;color:#166534;font-weight:700;font-size:14px;">Paid in Full</td>
-      </tr>"""
-        summary_totals_plain.append("Payment Status : Paid in Full")
-
-    # Payment instructions & confirmation box (only for unpaid / reminder)
-    payment_info_raw = (
-        settings_raw.get("payment_instructions")
-        or settings_raw.get("bank_details")
-        or settings_raw.get("bank_info")
-        or DEFAULT_SCHOOL_SETTINGS["bank_details"]
-    ).strip()
-    pdf_footer_raw = (
-        settings_raw.get("invoice_notes")
-        or settings_raw.get("footer_note")
-        or settings_raw.get("invoice_footer")
-        or ""
-    ).strip()
-    closing_note_raw = email_footer_note or pdf_footer_raw
-
-    school_phone_raw = (settings_raw.get("school_phone") or "").strip()
-    wa_digits = _normalize_wa_phone(school_phone_raw)
-    reply_email = (
-        settings_raw.get("school_email") or settings_raw.get("smtp_email") or ""
-    ).strip()
-
-    reminder_note_html = ""
-    reminder_note_plain = ""
-    if is_reminder and email_reminder_note:
-        reminder_note_html = (
-            f'<div style="margin:0 0 18px 0;padding:12px 14px;background:#fffbeb;border-left:4px solid #f59e0b;border-radius:6px;font-size:13px;color:#78350f;">'
-            f"{html_escape(email_reminder_note).replace(chr(10), '<br />')}"
-            f"</div>"
-        )
-        reminder_note_plain = f"{email_reminder_note}\n\n"
-
-    if not is_receipt:
-        payment_lines_html = html_escape(payment_info_raw).replace("\n", "<br />")
-        payment_note_html = (
-            f'<p style="margin:10px 0 0 0;font-size:13px;color:#334155;">{html_escape(email_payment_note).replace(chr(10), "<br />")}</p>'
-            if email_payment_note
-            else ""
-        )
-        payment_note_plain = f"\n{email_payment_note}\n" if email_payment_note else "\n"
-
-        if wa_digits:
-            wa_message = url_quote(
-                f"Hello {school_name} Admin, I would like to confirm payment for invoice {doc_no} under {client_name}."
-            )
-            wa_href = f"https://wa.me/{wa_digits}?text={wa_message}"
-            confirm_html = (
-                f'<div style="margin-top:14px;">'
-                f'<a href="{wa_href}" style="display:inline-block;background:#059669;color:#ffffff;text-decoration:none;font-size:13px;font-weight:600;padding:10px 16px;border-radius:8px;">'
-                f"Confirm Payment via WhatsApp</a>"
-                f"</div>"
-            )
-            confirm_plain = (
-                f"Confirm payment via WhatsApp ({school_phone_raw}): {wa_href}"
-            )
-        else:
-            reply_label = html_escape(reply_email) if reply_email else "this email"
-            confirm_html = (
-                '<p style="margin:10px 0 0 0;font-size:13px;color:#334155;">'
-                f"After completing the transfer, please reply directly to this email (<strong>{reply_label}</strong>) with your proof of payment attached."
-                "</p>"
-            )
-            confirm_plain = (
-                f"Please confirm your payment by replying to this email ({reply_email or 'Reply-To'}) with your transfer receipt."
-            )
-
-        disregard_text = "If you have already made this payment, please kindly disregard this reminder."
-        disregard_html = (
-            f'<p style="margin:16px 0 0 0;font-size:13px;color:#475569;">{disregard_text}</p>'
-            if is_reminder
-            else ""
-        )
-        disregard_plain = f"\n{disregard_text}\n" if is_reminder else ""
-
-        payment_box_html = f"""
-        <div style="margin-top:20px;padding:16px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;">
-          <div style="font-size:12px;font-weight:700;letter-spacing:0.4px;color:#0f172a;margin-bottom:8px;">PAYMENT &amp; CONFIRMATION INSTRUCTIONS</div>
-          <div style="font-size:13px;color:#334155;line-height:1.55;">{payment_lines_html}</div>
-          {payment_note_html}
-          <p style="margin:10px 0 0 0;font-size:13px;color:#475569;">
-            Please include invoice number <strong>{html_escape(doc_no)}</strong> in the transfer reference for faster verification.
-          </p>
-          {confirm_html}
-        </div>
-        {disregard_html}"""
-
-        payment_box_plain = (
-            f"\nPAYMENT & CONFIRMATION INSTRUCTIONS:\n"
-            f"{payment_info_raw}"
-            f"{payment_note_plain}"
-            f"Please include invoice number {doc_no} in the transfer reference for faster verification.\n"
-            f"{confirm_plain}\n"
-            f"{disregard_plain}"
+        payment_instructions_plain = (
+            f"\nPAYMENT & CONFIRMATION INSTRUCTIONS\n{payment_instructions_text}\n"
         )
     else:
-        payment_box_html = f"""
-        <div style="margin-top:20px;padding:14px 16px;background:#ecfdf5;border:1px solid #a7f3d0;border-radius:10px;font-size:13px;color:#065f46;">
-          Your payment has been recorded as paid in full in {html_escape(school_name)}'s administration system. The official PDF receipt is attached to this email for your records.
-        </div>"""
-        payment_box_plain = (
-            f"\nNote:\nYour payment has been recorded as paid in full in {school_name}'s administration system. "
-            "The official PDF receipt is attached for your records.\n"
-        )
+        payment_instructions_html = ""
+        payment_instructions_plain = ""
 
-    closing_note_html = (
-        f'<p style="margin:16px 0 0 0;font-size:13px;color:#475569;font-style:italic;">{html_escape(closing_note_raw).replace(chr(10), "<br />")}</p>'
-        if closing_note_raw
+    raw_disclaimer = settings_raw.get("email_disclaimer_note")
+    disclaimer_text = (
+        DEFAULT_SCHOOL_SETTINGS["email_disclaimer_note"]
+        if raw_disclaimer is None
+        else str(raw_disclaimer)
+    ).strip()
+    show_disclaimer = bool(disclaimer_text) and (not is_receipt)
+    disclaimer_html = (
+        f'<p style="margin:18px 0 0 0;font-size:12.5px;line-height:1.55;color:#475569;">'
+        f"{html_escape(disclaimer_text)}</p>"
+        if show_disclaimer
         else ""
     )
-    closing_note_plain = f"\n{closing_note_raw}\n" if closing_note_raw else ""
-
-    doc_label_title = "RECEIPT#" if is_receipt else "INVOICE#"
-    due_row_html = (
-        f'<div style="font-size:12px;color:#475569;margin-top:4px;">DATED: <strong style="color:#0f172a;">{html_escape(issue_date_str)}</strong></div>'
-        if is_receipt
-        else (
-            f'<div style="font-size:12px;color:#475569;margin-top:4px;">DATED: <strong style="color:#0f172a;">{html_escape(issue_date_str)}</strong></div>'
-            f'<div style="font-size:12px;color:#475569;margin-top:4px;">DUE DATE: <strong style="color:{hero_accent};">{html_escape(due_date_str)}</strong></div>'
-        )
-    )
-
-    plain_header_meta = (
-        f"RECEIPT# : {doc_no}\n"
-        f"DATED    : {issue_date_str}"
-        if is_receipt
-        else (
-            f"INVOICE# : {doc_no}\n"
-            f"DATED    : {issue_date_str}\n"
-            f"DUE DATE : {due_date_str}"
-        )
-    )
+    disclaimer_plain = f"\n{disclaimer_text}\n" if show_disclaimer else ""
 
     plain_body = (
-        f"{foundation_name.upper()}\n"
-        f"{school_name} - {subtitle_address}\n"
-        f"Status: {badge_text}\n\n"
+        f"{school_name}\n"
+        f"{doc_no}\n\n"
         f"Dear {client_name},\n\n"
         f"{intro_text}\n\n"
-        f"{reminder_note_plain}"
-        f"{plain_header_meta}\n"
-        f"{hero_label} : {hero_amount_str}\n\n"
-        f"Invoice Items:\n"
-        f"{items_plain_block}\n\n"
-        + "\n".join(summary_totals_plain)
-        + "\n"
-        + payment_box_plain
-        + closing_note_plain
-        + f"\nBest regards,\n"
-        f"Finance & Administration\n"
-        f"{school_name} - {foundation_name}\n"
-        f"Portal: https://tec-accounting.my.id\n"
+        f"{doc_label:<9}: {doc_no}\n"
+        f"DATED    : {issue_date_str}\n"
+        f"{row3_label:<9}: {row3_value}\n"
+        f"AMOUNT   : {amount_str}\n"
+        f"{payment_instructions_plain}"
+        f"{disclaimer_plain}\n"
+        f"Regards,\n"
+        f"{signature_name}\n"
+        f"{school_name}\n"
     )
 
     html_body = f"""<!DOCTYPE html>
 <html lang="en">
-  <body style="margin:0;padding:24px 12px;background-color:#f4f6f9;font-family:Arial,Helvetica,sans-serif;color:#0f172a;">
-    <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;">
+  <body style="margin:0;padding:24px 12px;background-color:#f8fafc;font-family:Arial,Helvetica,sans-serif;color:#334155;">
+    <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:8px;overflow:hidden;">
       <tr>
-        <td style="padding:22px 24px;border-bottom:1px solid #e2e8f0;background:#ffffff;">
-          <table role="presentation" cellpadding="0" cellspacing="0" width="100%">
-            <tr>
-              <td style="vertical-align:top;">
-                <div style="font-size:11px;font-weight:700;letter-spacing:0.6px;color:#4f46e5;">{html_escape(foundation_name.upper())}</div>
-                <div style="font-size:20px;font-weight:700;color:#0f172a;margin-top:3px;">{html_escape(school_name)}</div>
-                <div style="font-size:12px;color:#64748b;margin-top:2px;">{html_escape(subtitle_address)}</div>
-              </td>
-              <td style="vertical-align:top;text-align:right;white-space:nowrap;">
-                <span style="display:inline-block;padding:5px 12px;border-radius:999px;background:{badge_bg};color:{badge_fg};border:1px solid {badge_border};font-size:11px;font-weight:700;letter-spacing:0.4px;">
-                  {html_escape(badge_text)}
-                </span>
-              </td>
-            </tr>
-          </table>
+        <td style="background-color:{header_color};padding:20px 24px;color:#ffffff;">
+          <div style="font-size:17px;font-weight:700;color:#ffffff;line-height:1.3;">{html_escape(school_name)}</div>
+          <div style="font-size:12px;font-weight:500;color:#e0e7ff;margin-top:3px;letter-spacing:0.3px;">{html_escape(doc_no)}</div>
         </td>
       </tr>
       <tr>
-        <td style="padding:24px;font-size:14px;line-height:1.6;color:#1e293b;">
-          <p style="margin:0 0 12px 0;">Dear <strong>{html_escape(client_name)}</strong>,</p>
+        <td style="padding:24px;background-color:#ffffff;font-size:13.5px;line-height:1.6;color:#334155;">
+          <p style="margin:0 0 12px 0;">Dear {html_escape(client_name)},</p>
           <p style="margin:0 0 18px 0;">{html_escape(intro_text)}</p>
-          {reminder_note_html}
 
-          <!-- Hero Amount Card -->
-          <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="background:{hero_bg};border:1px solid {hero_border};border-radius:10px;margin-bottom:20px;">
+          <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="background-color:#f8fafc;border:1px solid #f1f5f9;border-radius:4px;">
             <tr>
-              <td style="padding:16px 18px;vertical-align:middle;">
-                <div style="font-size:12px;font-weight:700;letter-spacing:0.4px;color:#475569;">{html_escape(hero_label)}</div>
-                <div style="font-size:26px;font-weight:700;color:{hero_accent};line-height:1.2;margin-top:4px;">{html_escape(hero_amount_str)}</div>
-              </td>
-              <td style="padding:16px 18px;vertical-align:middle;text-align:right;">
-                <div style="font-size:11px;font-weight:700;letter-spacing:0.4px;color:#64748b;">{html_escape(doc_label_title)}</div>
-                <div style="font-size:14px;font-weight:700;color:#0f172a;margin-top:2px;">{html_escape(doc_no)}</div>
-                {due_row_html}
+              <td style="padding:12px 16px;">
+                <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="border-collapse:collapse;">
+                  <tr>
+                    <td style="width:42%;padding:5px 8px 5px 0;font-size:11px;font-weight:600;letter-spacing:0.4px;color:#64748b;text-transform:uppercase;">
+                      {html_escape(doc_label)}
+                    </td>
+                    <td style="padding:5px 0;font-size:12.5px;font-weight:700;color:#0f172a;">
+                      {html_escape(doc_no)}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td style="width:42%;padding:5px 8px 5px 0;font-size:11px;font-weight:600;letter-spacing:0.4px;color:#64748b;text-transform:uppercase;">
+                      DATED
+                    </td>
+                    <td style="padding:5px 0;font-size:12.5px;color:#475569;">
+                      {html_escape(issue_date_str)}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td style="width:42%;padding:5px 8px 5px 0;font-size:11px;font-weight:600;letter-spacing:0.4px;color:#64748b;text-transform:uppercase;">
+                      {html_escape(row3_label)}
+                    </td>
+                    <td style="padding:5px 0;font-size:12.5px;font-weight:700;color:{row3_color};">
+                      {html_escape(row3_value)}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td style="width:42%;padding:5px 8px 5px 0;font-size:11px;font-weight:600;letter-spacing:0.4px;color:#64748b;text-transform:uppercase;">
+                      AMOUNT
+                    </td>
+                    <td style="padding:5px 0;font-size:12.5px;font-weight:700;color:#0f172a;white-space:nowrap;">
+                      {html_escape(amount_str)}
+                    </td>
+                  </tr>
+                </table>
               </td>
             </tr>
           </table>
 
-          <!-- Itemized Table -->
-          <div style="font-size:13px;font-weight:700;color:#0f172a;margin-bottom:8px;">Invoice Items</div>
-          <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="border-collapse:collapse;border:1px solid #e2e8f0;border-radius:8px;overflow:hidden;">
-            <thead>
-              <tr style="background:#f8fafc;color:#475569;font-size:12px;">
-                <th style="padding:10px 8px;border-bottom:1px solid #e2e8f0;text-align:center;width:36px;">NO</th>
-                <th style="padding:10px 8px;border-bottom:1px solid #e2e8f0;text-align:left;">ITEM</th>
-                <th style="padding:10px 8px;border-bottom:1px solid #e2e8f0;text-align:center;width:44px;">QTY</th>
-                <th style="padding:10px 8px;border-bottom:1px solid #e2e8f0;text-align:right;">UNIT PRICE</th>
-                <th style="padding:10px 8px;border-bottom:1px solid #e2e8f0;text-align:right;">SUBTOTAL</th>
-              </tr>
-            </thead>
-            <tbody>
-              {items_rows_html}
-            </tbody>
-            <tfoot>
-              {summary_totals_html}
-            </tfoot>
-          </table>
+          {payment_instructions_html}
+          {disclaimer_html}
 
-          {payment_box_html}
-          {closing_note_html}
-
-          <p style="margin:22px 0 0 0;font-size:13px;color:#334155;">
-            Best regards,<br />
-            <strong>Finance &amp; Administration</strong><br />
-            {html_escape(school_name)} - {html_escape(foundation_name)}
-          </p>
-          <p style="margin:12px 0 0 0;font-size:12px;color:#64748b;">
-            Portal: <a href="https://tec-accounting.my.id" style="color:#4f46e5;text-decoration:none;">https://tec-accounting.my.id</a>
+          <p style="margin:20px 0 0 0;font-size:13px;line-height:1.55;color:#475569;">
+            Regards,<br />
+            <strong style="color:#0f172a;">{html_escape(signature_name)}</strong><br />
+            {html_escape(school_name)}
           </p>
         </td>
       </tr>
@@ -4856,12 +4707,16 @@ def send_invoice_email_sync(
         invoice_row, settings_raw, email_type, items=items
     )
 
+    sender_name = (
+        settings_raw.get("school_name") or DEFAULT_SCHOOL_SETTINGS["school_name"]
+    ).strip()
     msg = _build_rfc_mime_email(
         smtp_email=smtp_email,
         recipient_email=recipient_email,
         subject=subject,
         plain_body=plain_body,
         html_body=html_body,
+        sender_label=sender_name,
         attachment_bytes=pdf_bytes,
         attachment_filename=f"{doc_no}.pdf",
     )
